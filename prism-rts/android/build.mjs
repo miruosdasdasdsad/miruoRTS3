@@ -98,7 +98,11 @@ function installOnDevice() {
   }
   const [serial] = devices[0]
   run(adb, '-s', serial, 'install', '-r', apk)
-  run(adb, '-s', serial, 'shell', 'am', 'start', '-W', '-n', id + '/' + app + '.MainActivity')
+  // Activity Manager can report a timeout and still exit with status 0.
+  const result = execFileSync(adb, ['-s', serial, 'shell', 'am', 'start', '-W', '-n',
+    id + '/' + app + '.MainActivity'], { encoding: 'utf8' })
+  process.stdout.write(result)
+  if (!/^Status:\s*ok\s*$/m.test(result)) throw new Error('安装成功，但未能确认游戏已启动。请在平板上打开应用检查。')
 }
 
 mkdirSync(out, { recursive: true })

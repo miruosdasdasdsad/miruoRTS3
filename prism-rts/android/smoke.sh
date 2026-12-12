@@ -4,9 +4,18 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true ]]
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 export ANDROID_SERIAL=emulator-5554
+export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 image='system-images;android-35;default;x86_64'
 sdkmanager "emulator" "$image" > "$RUNNER_TEMP/sdkmanager.log"
-echo no | avdmanager create avd -n prism -k "$image"
+echo no | avdmanager create avd -n prism -k "$image" -p "$ANDROID_AVD_HOME/prism.avd"
+test -f "$ANDROID_AVD_HOME/prism.avd/config.ini"
+if [[ ! -f "$ANDROID_AVD_HOME/prism.ini" ]]; then
+  printf 'avd.ini.encoding=UTF-8\npath=%s/prism.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/prism.ini"
+fi
+emulator -list-avds | grep -Fx prism
 adb start-server
 emulator -avd prism -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim \
   -gpu swiftshader -accel on -skin 1280x800 -camera-back none -camera-front none \
@@ -15,12 +24,16 @@ pid=$!
 finish() {
   if (( $? )); then
     tail -30 "$RUNNER_TEMP/emulator.log"
-    timeout 10 adb logcat -d -s chromium AndroidRuntime ActivityTaskManager | tail -40 || true
+    timeout 6 adb logcat -d -s chromium AndroidRuntime ActivityTaskManager | tail -40 || true
   fi
-  kill "$pid" || true
+  kill "$pid" 2>/dev/null || true
 }
 trap finish EXIT
-timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done'
+deadline=$((SECONDS + 180))
+while [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" != 1 ]]; do
+  kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
+  sleep 2
+done
 adb shell wm density 160
 adb shell wm dismiss-keyguard
 adb shell settings put secure immersive_mode_confirmations confirmed
