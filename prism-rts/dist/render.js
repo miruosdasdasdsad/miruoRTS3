@@ -66,7 +66,11 @@ export class Renderer {
   world(x, y) { return unprojectPoint(this.camera, this.width, this.height, x, y); }
   home() {
     const base = this.getWorld().base?.(0) || { x: MAP.w * .116667, y: MAP.h / 2 };
-    this.camera.x = base.x + (this.width < 600 ? 160 : 310); this.camera.y = base.y + 40; this.camera.z = this.width < 600 ? .5 : .66; this.clampCamera();
+    const compact = this.height < 480
+    this.camera.z = this.width < 600 || this.height < 300 ? .5 : .66
+    this.camera.x = base.x + (this.width < 600 ? 160 : Math.min(310, this.width * .35))
+    this.camera.y = base.y + (compact ? 75 : this.width < 600 ? 80 : 40)
+    this.clampCamera()
   }
   minZoom() { return Math.min(.18, this.width / MAP.w * .92, this.height / MAP.h * .92); }
   overview() { this.camera.x = MAP.w / 2; this.camera.y = MAP.h / 2; this.camera.z = Math.min(.66, this.width / MAP.w * .92, this.height / MAP.h * .92); }
@@ -358,6 +362,15 @@ export class Renderer {
   }
   drawCoreInteraction() {
     const c = this.ctx, w = this.getWorld(), drag = this.coreDrag;
+    if (this.boxHold) {
+      const { x, y, startedAt, duration, ready } = this.boxHold
+      const progress = ready ? 1 : clamp((performance.now()-startedAt)/duration,0,1)
+      if (progress > .28) {
+        circle(c,x,y,26,null,'#88e6c53d',3)
+        this.ringProgress(x,y,26,progress,COLORS.ally,3)
+        this.label(ready ? '拖动框选' : '长按框选',clamp(x,48,this.width-48),y < 70 ? y+54 : y-54,COLORS.ally,12)
+      }
+    }
     if (this.coreHold) {
       const hold = this.coreHold, entity = w.byId(hold.entityId), core = w.byId(hold.coreId);
       if (entity && (core || entity.team === 0)) {
@@ -572,7 +585,14 @@ export class Renderer {
     this.drawCoreInteraction();
     if (this.placement) {
       const { x, y, type, ok } = this.placement; this.drawBuilding({ x, y, type, r: BUILDINGS[type].r, team: 0 }, true);
-      const p = this.screen(x, y); this.label(ok ? '点击建造' : this.placement.reason || '位置不可用', p.x, p.y + BUILDINGS[type].r * z + 20, ok ? COLORS.ally : COLORS.enemy);
+      const p = this.screen(x,y), r = BUILDINGS[type].r*z, color = ok ? COLORS.ally : COLORS.enemy
+      if (this.placement.touch) {
+        circle(c,p.x,p.y,Math.max(26,r+8),null,color,2)
+        for (let i=0; i<4; i++) {
+          const dx = Math.cos(i*Math.PI/2), dy = Math.sin(i*Math.PI/2), d = Math.max(26,r+8)
+          segment(c,p.x+dx*(d-4),p.y+dy*(d-4),p.x+dx*(d+6),p.y+dy*(d+6),color,2)
+        }
+      } else this.label(ok ? '点击建造' : this.placement.reason || '位置不可用',p.x,p.y+r+20,color)
     } else if (this.groundHover && !this.hover) {
       const t = w.terrainAt(this.groundHover.x, this.groundHover.y);
       if (t && (!w.visibleAt || w.visibleAt(0, this.groundHover.x, this.groundHover.y)) && [...this.selected].some(id => w.byId(id)?.kind !== 'building')) {
@@ -582,6 +602,16 @@ export class Renderer {
     if (this.box) {
       const { x1, y1, x2, y2 } = this.box; c.fillStyle = '#88e6c510'; c.strokeStyle = '#88e6c5aa'; c.lineWidth = 1;
       c.fillRect(x1, y1, x2 - x1, y2 - y1); c.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      if (this.box.touch) {
+        for (const id of this.box.ids) {
+          const unit = w.byId(id)
+          if (!unit || unit.team !== 0) continue
+          const p = this.screen(unit.x,unit.y)
+          circle(c,p.x,p.y,Math.max(9,unit.r*z+5),null,COLORS.ally,1.5)
+        }
+        const text = (this.box.add ? '增选' : '框选') + ' · ' + this.box.ids.length
+        this.label(text,clamp((x1+x2)/2,45,this.width-45),Math.max(18,Math.min(y1,y2)-22),COLORS.ally,12)
+      }
     }
     this.drawMini();
   }
@@ -651,17 +681,19 @@ export class Renderer {
     const a = this.world(0, 0), b = this.world(this.width, this.height); c.strokeStyle = '#aab9c480'; c.lineWidth = this.dpr;
     c.strokeRect(a.x * sx, a.y * sy, (b.x - a.x) * sx, (b.y - a.y) * sy);
   }
-  hit(x, y) {
+  hit(x, y, touch = false) {
     let best = null, nearest = Infinity, objective = null, objectiveDistance = Infinity;
     const w = this.getWorld();
     for (const e of w.all()) {
       if (!this.entityVisible(w, e)) continue;
-      if (e.dock) continue; const p = this.screen(e.x, e.y), distance = Math.hypot(x - p.x, y - p.y);
+      if (e.dock) continue
+      const point = touch && this.states?.get(e.id) || e
+      const p = this.screen(point.x, point.y), distance = Math.hypot(x - p.x, y - p.y)
       if (e.kind === 'capture') {
         if (distance <= e.r * this.camera.z && distance < objectiveDistance) { objective = e; objectiveDistance = distance; }
         continue;
       }
-      const radius = Math.max(e.kind === 'building' ? 22 : 18, e.r * this.camera.z);
+      const radius = Math.max(touch ? 23 : e.kind === 'building' ? 22 : 18, e.r * this.camera.z);
       if (distance <= radius && distance < nearest) { nearest = distance; best = e; }
     }
     return best || objective;

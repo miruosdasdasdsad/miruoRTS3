@@ -7,7 +7,7 @@ const root=process.cwd(),output=path.join(root,'.verification'),profile=path.joi
 await mkdir(output,{recursive:true})
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const server=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,PORT:'4182'},windowsHide:true,stdio:'ignore'})
-const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--remote-debugging-port=9232',`--user-data-dir=${profile}`,'about:blank'],{windowsHide:true,stdio:'ignore'})
+const chrome=spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--remote-debugging-port=9232',`--user-data-dir=${profile}`,'about:blank'],{windowsHide:true,stdio:'ignore'})
 let socket,cdp,evaluate,latest
 const checks=[],screenshots=[],errors=[]
 try{
@@ -79,10 +79,11 @@ try{
   await open(barracks);await wheelButton('棱镜步兵');await open(second);await wheelButton('狙击手')
   await pause(false);await until(s=>entity(s,barracks.id).job&&entity(s,second.id).job,'two continuous recipes begin');await pause(true)
   s=await state();const firstCycle=entity(s,barracks.id).productionCycle
-  await pause(false);await until(s=>entity(s,barracks.id).productionCycle>=firstCycle+2,'one choice produces two units');await pause(true)
+  await pause(false);await until(s=>entity(s,barracks.id).productionCycle>=firstCycle+2&&entity(s,barracks.id).job?.paidCost===45,'two units produced and next cycle paid');await pause(true)
   s=await state();assert.equal(entity(s,barracks.id).productionType,'infantry');assert.equal(entity(s,second.id).productionType,'sniper')
   assert.equal('queue' in entity(s,barracks.id),false)
   await open(barracks);const job=structuredClone(entity(await state(),barracks.id).job),balance=entity(await state(),cores[1].id).energy
+  assert.equal(job?.paidCost,45,'refund test starts with an unfinished paid unit')
   for(let i=0;i<4;i++)await wheelButton('棱镜步兵')
   assert.deepEqual(entity(await state(),barracks.id).job,job);assert.equal(entity(await state(),cores[1].id).energy,balance)
   await wheelButton('火箭兵');s=await state()
@@ -176,9 +177,11 @@ try{
 
 
   await click('#deselect-btn');await click('#deselect-btn');await click('#home-btn')
-  const center=await point(hq),panFrom={x:300,y:650},panTo={x:300+20-center.x,y:650+74-center.y}
+  const corner={x:20,y:120}
+  const center=await point(hq),panFrom={x:300,y:600},panTo={x:300+corner.x-center.x,y:600+corner.y-center.y}
   await touch('touchStart',[panFrom]);await touch('touchMove',[panTo]);await touch('touchEnd',[])
-  await touch('touchStart',[{x:20,y:74}]);await wait(460);await touch('touchMove',[{x:24,y:78}])
+  await touch('touchStart',[corner]);await wait(460);await touch('touchMove',[{x:corner.x+4,y:corner.y+4}])
+  assert.equal(await evaluate('document.querySelector("#command-wheel").hidden'),false,'corner reaches the battlefield below the core strip')
   assert.equal(await evaluate('document.querySelector("#core-drag-status").hidden'),true)
   assert.equal(await evaluate("(()=>{const r=document.querySelector('#command-wheel').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})()"),true)
   await shot('command-wheel-mobile-edge.png');await touch('touchCancel',[])

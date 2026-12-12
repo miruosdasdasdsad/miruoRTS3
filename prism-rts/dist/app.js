@@ -1,6 +1,7 @@
 import { World, MAP, clamp } from './engine.js';
 import { Renderer } from './render.js';
 import { fieldAction } from './interaction.js';
+import { TAP_SLOP, BOX_HOLD_MS, dragAction, doubleTap, unitsInBox, edgeScroll, cameraAnchor, panZoom } from './touch.js'
 import { visionRadius } from './fog.js';
 import { CORE_HOLD_MS, coreFromHit, previewCoreDrop } from './core-drag.js';
 import { productionOrder, productionUnits, buildingWorkState, coreWorkState } from './production.js';
@@ -18,38 +19,101 @@ let world=new World({balance:activeSavedBalance||{},map:activeSavedMap}),started
 let BUILDINGS=world.buildings,UNITS=world.units,recorder=new MatchRecorder(world),lastReportSave=-Infinity,reportStorageWarning=false;
 const technologyTypes=Object.keys(BUILDINGS).filter(type=>BUILDINGS[type].technology);
 let sameType=null,wheel=null;
+const field = $('.battlefield')
+const touchUI = () => document.documentElement.classList.contains('touch-ui')
+if (navigator.maxTouchPoints || matchMedia('(pointer: coarse)').matches) document.documentElement.classList.add('touch-ui')
 const canvas=$('#game'),renderer=new Renderer(canvas,$('#minimap'),()=>world),selection=renderer.selected;
 selection.add(world.base(0).id);
 let toastTimer,alertTimer;
-function toast(message){$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3000);}
+function clearToast() {
+  clearTimeout(toastTimer)
+  $('#toast').classList.remove('show')
+}
+function toast(message) {
+  clearToast()
+  $('#toast').textContent = message
+  $('#toast').classList.add('show')
+  toastTimer = setTimeout(clearToast,touchUI() ? 2000 : 3000)
+}
 function alert(message){$('#battle-message').textContent=message;$('#battle-message').classList.add('show');clearTimeout(alertTimer);alertTimer=setTimeout(()=>$('#battle-message').classList.remove('show'),5500);}
 function selected(){return [...selection].map(id=>world.byId(id)).filter(entity=>world.canSee(0,entity));}
-function select(ids,append=false,toggle=false){closeWheel();if(!append||selected().some(e=>e.kind!=='unit'||e.team!==0))selection.clear();ids.forEach(id=>{if(toggle&&selection.has(id))selection.delete(id);else selection.add(id);});sameType=null;cancelMode();updateUI(true);}
+function select(ids,append=false,toggle=false) {
+  closeWheel()
+  if (!append || selected().some(e => e.kind !== 'unit' || e.team !== 0)) selection.clear()
+  for (const id of ids) {
+    if (toggle && selection.has(id)) selection.delete(id)
+    else selection.add(id)
+  }
+  sameType = null
+  if (!append || mode?.kind !== 'add') cancelMode()
+  updateUI(true)
+}
 function ensureStarted(){if(!started){toast('先点击“开始作战”进入战役');return false;}if(world.result){toast('本局已结束，可以重新开始');return false;}return true;}
 function focus(e){if(e){renderer.camera.x=e.x;renderer.camera.y=e.y;renderer.clampCamera();}}
+function focusHome() {
+  closeWheel()
+  focus(world.base(0))
+  if (!touchUI()) return
+  // Leave the two starting cores above the dock, even after a pinch or rotation.
+  const r = canvas.getBoundingClientRect(), z = renderer.camera.z
+  const controls = $('.view-controls').getBoundingClientRect()
+  const dock = r.width < 560 ? controls : $('.command-bar').getBoundingClientRect()
+  const right = r.width < 560 ? r.right : controls.left
+  const shift = clamp(r.left + r.width/2 + 220*z + 16 - right,0,Math.min(160*z,Math.max(0,r.width/2-98)))
+  const lift = clamp(r.top + r.height/2 + 155*z + 24 - dock.top,0,Math.max(0,r.height/2-86))
+  renderer.pan(-shift,-lift)
+}
 function focusCapture(){if(world.capturePoint){focus(world.capturePoint);closeWheel();toast(`中心据点：派部队进入圆环，独占每 ${world.capturePoint.duration} 秒获得 1 个核心`);}}
 function captureStatus(point){return point.contested?'双方争夺 · 计时暂停':point.owner===0?'我方独占':point.owner===1?'敌方独占':'无人占领';}
 function objectivesUI(){
   const point=world.capturePoint,hud=$('#capture-hud');hud.hidden=!point;$('.battlefield').classList.toggle('has-capture',!!point);if(!point)return;
+  const compact = touchUI() && innerWidth < 560
   if(!world.captureKnown(0)){
-    hud.dataset.owner='neutral';$('#capture-status').textContent='视野外 · 待侦察';$('#capture-timer').textContent='--:--';$('#capture-progress').style.width='0%';
+    hud.dataset.owner='neutral';$('#capture-status').textContent=compact?'待侦察':'视野外 · 待侦察';$('#capture-timer').textContent='--:--';$('#capture-progress').style.width='0%';
     $('#capture-note').textContent=`派兵侦察 · 独占每 ${point.duration} 秒 +1 核心`;
     hud.setAttribute('aria-label','定位中央据点，当前视野外，派兵侦察后查看占领状态；保留选择');return;
   }
   const remaining=Math.max(0,Math.ceil(point.duration-point.progress)),state=captureStatus(point),team=point.contested?'contested':point.owner===0?'friendly':point.owner===1?'hostile':'neutral';
-  hud.dataset.owner=team;$('#capture-status').textContent=state;$('#capture-timer').textContent=fmt(remaining);$('#capture-progress').style.width=`${clamp(point.progress/point.duration,0,1)*100}%`;
+  hud.dataset.owner=team;$('#capture-status').textContent=compact&&point.contested?'双方争夺':state;$('#capture-timer').textContent=fmt(remaining);$('#capture-progress').style.width=`${clamp(point.progress/point.duration,0,1)*100}%`;
   $('#capture-note').textContent=point.contested?'清除敌军后继续当前进度':point.owner==null?`派兵进入 · 每 ${point.duration} 秒 +1 核心`:`${paused&&started?'战役暂停 · ':''}${point.owner===0?'我方':'敌方'}下一核心 · 点击定位`;
   hud.setAttribute('aria-label',`定位中心据点，${state}，${point.owner==null?'派兵独占 '+point.duration+' 秒获得核心':'本轮剩余 '+remaining+' 秒'}；只移动视角，保留选择`);
 }
-function closeWheel(){wheel=null;$('#command-wheel').hidden=true;}
+function closeWheel(){wheel=null;$('#command-wheel').hidden=true;field.classList.remove('wheel-open')}
 
-function openWheel(building,held=false){if(!building||building.team!==0||building.kind!=='building'||building.construction||!world.canSee(0,building))return;select([building.id]);wheel={id:building.id,held,items:[],key:''};updateUI(true);}
+function openWheel(building,held=false){if(!building||building.team!==0||building.kind!=='building'||building.construction||!world.canSee(0,building))return;select([building.id]);wheel={id:building.id,held,items:[],key:''};field.classList.add('wheel-open');updateUI(true);}
 function positionWheel(){if(!wheel)return;const b=world.byId(wheel.id);if(!b||!world.canSee(0,b)||!renderer.visible(b.x,b.y,0)){closeWheel();return;}const g=wheelGeometry(renderer.screen(b.x,b.y),renderer.width,renderer.height),el=$('#command-wheel');wheel.geometry=g;el.style.left=g.x+'px';el.style.top=g.y+'px';el.style.width=el.style.height=g.radius*2+'px';}
 
-function setMode(value){if(value)closeWheel();mode=value;renderer.placement=null;$('#mode-banner').hidden=!mode;$('#attack-btn').classList.toggle('active',mode?.kind==='attack');canvas.style.cursor=mode?'crosshair':'default';$('#cancel-mode').textContent=mode?.kind==='waypoints'?'结束追加':'取消 ×';$('#deselect-btn').innerHTML=`<span>×</span> ${mode?'取消模式':'取消选择'}`;if(mode)$('#mode-text').textContent=mode.kind==='build'?`${BUILDINGS[mode.type].name}已就绪 · 左键放置 / 右键退出`:mode.kind==='rally'?'左键点空地设置集结点 · 右键取消':mode.kind==='waypoints'?'左键依次追加指令 · 右键结束追加':'左键攻击移动 · 右键取消';}
+function setMode(value) {
+  if (value) { closeWheel(); clearToast() }
+  mode = value
+  renderer.placement = null
+  $('#confirm-build').hidden = true
+  $('#mode-banner').hidden = !mode
+  field.classList.toggle('in-mode', !!mode)
+  for (const [id, kind] of [['attack-btn','attack'], ['waypoints-btn','waypoints'], ['box-btn','box'], ['add-btn','add']]) {
+    const active = mode?.kind === kind
+    $('#'+id).classList.toggle('active', active)
+    $('#'+id).setAttribute('aria-pressed', String(active))
+  }
+  canvas.style.cursor = mode ? 'crosshair' : 'default'
+  $('#cancel-mode').textContent = mode?.kind === 'waypoints' ? '结束追加' : mode?.kind === 'add' ? '完成' : '取消'
+  $('#deselect-btn i').textContent = mode ? '取消模式' : '取消选择'
+  $('#deselect-btn').setAttribute('aria-label', mode ? '取消模式' : '取消选择')
+  if (!mode) return
+  const touch = touchUI()
+  const hints = {
+    build: touch ? '点地面预览' : '左键放置 / 右键退出',
+    rally: touch ? '点地面设置集结点' : '左键点空地设置集结点 · 右键取消',
+    waypoints: touch ? '依次点按追加指令' : '左键依次追加指令 · 右键结束追加',
+    attack: touch ? '点目标攻击移动' : '左键攻击移动 · 右键取消',
+    box: '拖动框选部队',
+    add: '点兵增减 · 拖框加入'
+  }
+  $('#mode-text').textContent = (mode.kind === 'build' ? BUILDINGS[mode.type].name + ' · ' : '') + hints[mode.kind]
+}
 function cancelMode(){setMode(null);}
 function start(){if(started)return;if(JSON.stringify(readSavedBalance())!==JSON.stringify(activeSavedBalance)||JSON.stringify(readSavedMap())!==JSON.stringify(activeSavedMap))reset();const d=$('#difficulty').value;world.config.difficulty=d;world.nextRaid=d==='easy'?180:d==='hard'?80:120;started=true;paused=false;$('#start-card').hidden=true;renderer.home();alert('先建电场与兵营，再按地图布局探索资源、展开进攻。');world.log(`建议先建电场、兵营并接入核心。${world.capturePoint?`独占据点每 ${world.capturePoint.duration} 秒再得一个核心。`:'本地图未设置占领据点。'}`);persistReport(true);updateUI(true);}
-function reset(){cancelCoreGesture();persistReport(true);recorder.dispose();activeSavedBalance=readSavedBalance();activeSavedMap=readSavedMap();world=new World({difficulty:$('#difficulty').value,balance:activeSavedBalance||{},map:activeSavedMap});BUILDINGS=world.buildings;UNITS=world.units;recorder=new MatchRecorder(world);lastReportSave=-Infinity;reportStorageWarning=false;started=false;paused=true;accumulator=0;speed=1;resultShown=false;seenEvent=null;sameType=null;closeWheel();selection.clear();selection.add(world.base(0).id);cancelMode();renderer.home();$('#start-card').hidden=false;$('#result-card').hidden=true;$('#game-speed').value='1';$('#energy-rate').value=world.config.rate;$('#ai-enabled').checked=true;$('#god-mode').checked=false;for(const d of document.querySelectorAll('dialog'))d.close();updateBalanceNotice();updateUI(true);}
+function reset(){resetInput();clearToast();persistReport(true);recorder.dispose();activeSavedBalance=readSavedBalance();activeSavedMap=readSavedMap();world=new World({difficulty:$('#difficulty').value,balance:activeSavedBalance||{},map:activeSavedMap});BUILDINGS=world.buildings;UNITS=world.units;recorder=new MatchRecorder(world);lastReportSave=-Infinity;reportStorageWarning=false;started=false;paused=true;accumulator=0;speed=1;resultShown=false;seenEvent=null;sameType=null;closeWheel();selection.clear();selection.add(world.base(0).id);cancelMode();renderer.home();$('#start-card').hidden=false;$('#result-card').hidden=true;$('#game-speed').value='1';$('#energy-rate').value=world.config.rate;$('#ai-enabled').checked=true;$('#god-mode').checked=false;for(const d of document.querySelectorAll('dialog'))d.close();updateBalanceNotice();updateUI(true);}
 function persistReport(force=false){
   if(!started||(!force&&world.time-lastReportSave<5))return;
   lastReportSave=world.time;
@@ -67,7 +131,15 @@ function startBuild(type){
 }
 function allArmy(){if(!ensureStarted())return;const a=world.all(0,'unit');if(!a.length){toast('还没有部队，请在兵营或战车工厂生产');return;}select(a.map(e=>e.id));closeWheel();toast(`已选择 ${a.length} 个单位，点地面移动，点敌人攻击`);}
 function attackMode(){if(!ensureStarted())return;if(!selected().some(e=>e.kind==='unit'&&e.team===0)){toast('请先选择要攻击移动的部队');return;}setMode(mode?.kind==='attack'?null:{kind:'attack'});closeWheel();}
-function selectType(){const unit=selected().find(e=>e.kind==='unit'&&e.team===0);if(!unit)return;const wholeMap=sameType===unit.type;select(world.all(0,'unit').filter(e=>e.type===unit.type&&(wholeMap||renderer.visible(e.x,e.y,0))).map(e=>e.id));sameType=unit.type;toast(wholeMap?'已选择全地图同类单位':'已选择画面内同类单位，再点一次选择全地图');}
+function selectType() {
+  const unit = troops()[0]
+  if (!unit) return
+  const wholeMap = sameType === unit.type
+  const ids = world.all(0,'unit').filter(e => e.type === unit.type && (wholeMap || renderer.visible(e.x,e.y,0))).map(e => e.id)
+  if (ids.length) select(ids)
+  sameType = unit.type
+  toast(wholeMap ? '已选择全地图同类单位' : ids.length ? '已选择画面内同类单位，再点一次选择全地图' : '画面内没有同类单位，再点一次选择全地图')
+}
 function waypointMode(){if(!ensureStarted())return;if(!selected().some(e=>e.team===0&&e.kind==='unit')){toast('请先选择部队');return;}setMode(mode?.kind==='waypoints'?null:{kind:'waypoints'});closeWheel();}
 function showProduction(id){const b=world.byId(id);if(b)openWheel(b);}
 function produce(id,type,right=false){
@@ -89,7 +161,30 @@ function researchState(b){
   if(world.researchInProgress(0,b.type))return {blocked:true};
   return {blocked:!core||!world.grid(0).ok||core.energy<technology.cost};
 }
-function selectionUI(){const troops=selected().some(e=>e.team===0&&e.kind==='unit');$('.battlefield').classList.toggle('has-troops',troops);$('#select-type').hidden=!troops;$('#waypoints-btn').hidden=!troops;$('#waypoints-btn').classList.toggle('active',mode?.kind==='waypoints');}
+function troops() { return selected().filter(e => e.team === 0 && e.kind === 'unit') }
+
+function selectionUI() {
+  const count = troops().length
+  if (!count && ['attack','waypoints'].includes(mode?.kind)) cancelMode()
+  field.classList.toggle('has-troops', !!count)
+  $('#select-type').hidden = $('#waypoints-btn').hidden = !count
+  $('#unit-count').textContent = count
+  $('#focus-btn').disabled = !count
+  $('#focus-btn').setAttribute('aria-label', '定位所选部队，共 ' + count + ' 个单位')
+}
+
+function selectOnScreen(unit, append = false) {
+  const ids = world.all(0,'unit').filter(u => u.type === unit.type && renderer.visible(u.x,u.y,0)).map(u => u.id)
+  if (ids.length) select(ids,append)
+}
+
+function focusTroops() {
+  const units = troops()
+  if (!units.length) return
+  const center = axis => units.reduce((sum, unit) => sum + unit[axis], 0) / units.length
+  closeWheel()
+  focus({x:center('x'), y:center('y')})
+}
 
 function wheelItems(b){
   const items=[];
@@ -109,8 +204,10 @@ function wheelUI(){
   // Reposition buttons after resizing without replacing a pressed element.
   for(const button of el.querySelectorAll('[data-wheel-index]')){const p=wheelItemPoint({x:g.radius,y:g.radius,radius:g.radius},Number(button.dataset.wheelIndex),wheel.items.length);button.style.left=p.x+'px';button.style.top=p.y+'px';}
   $('#wheel-name').textContent=BUILDINGS[b.type].name;$('#wheel-energy').textContent=core?`◇${core.energy}`:BUILDINGS[b.type].acceptsCore?'◇×':b.type==='power'?`ϟ+${-BUILDINGS[b.type].power}`:'⌖';
-  const job=b.buildJob||b.job||b.researchJob,state=buildingWorkState(world,b);$('#wheel-state').textContent=state.symbol+(job?.remaining>0?' '+Math.ceil(job.remaining):'');
-  $('#wheel-hint').textContent=core?'轮盘内选择 · 越过外圈拉走核心':'轮盘内选择 · 中心松手不执行';
+  const job = b.buildJob || b.job || b.researchJob, state = buildingWorkState(world,b)
+  const ready = b.buildJob?.remaining === 0
+  $('#wheel-state').textContent = ready && touchUI() ? '✓ 待放置' : state.symbol + (job?.remaining>0 ? ' '+Math.ceil(job.remaining) : '')
+  $('#wheel-hint').textContent = ready ? BUILDINGS[b.buildJob.type].name + '已就绪 · 再点图标放置' : core ? '轮盘内选择 · 越过外圈拉走核心' : '轮盘内选择 · 中心松手不执行'
 }
 function runWheelItem(index){
   if(!wheel)return;const b=world.byId(wheel.id),item=wheel.items[index];if(!b||!item||item.disabled||!ensureStarted())return;
@@ -134,8 +231,9 @@ function updateUI(force=false){
   const important=visibleEvents.find(e=>(!seenEvent||e.id>seenEvent.id)&&['danger','good'].includes(e.level));if(important)alert(important.text);if(visibleEvents[0])seenEvent=visibleEvents[0];
   if($('#debug-dialog').open)$('#debug-stats').textContent=`时间 ${fmt(world.time)} · 我方 ${world.all(0,'unit').length} 单位 / 敌方 ${world.all(1,'unit').length} 单位 · 电网 ${g.demand}/${g.supply} · ${paused?'已暂停':'运行中'}`;
   if(world.result&&!resultShown)showResult();
+  if(mode?.preview)refreshPlacement()
 }
-function showResult(){persistReport(true);resultShown=true;cancelMode();const win=world.result==='victory';$('#result-card').innerHTML=`<span class="eyebrow">${win?'MISSION ACCOMPLISHED':'MISSION FAILED'}</span><h1>${win?'棱镜，照亮胜利。':'基地已失守。'}</h1><p>${win?'敌方建造厂已摧毁，你取得了棱镜盆地的控制权。':'你的建造厂已被摧毁。尝试提前部署防御塔，并让生产建筑持续工作。'}</p><div class="result-numbers"><span><b>${fmt(world.time)}</b><small>作战用时</small></span><span><b>${world.stats[0].kills}</b><small>摧毁目标</small></span><span><b>${world.stats[0].produced}</b><small>生产部队</small></span></div><button class="primary full" id="play-again">再来一局</button><a class="result-lab" href="lab.html#reports" target="prism-lab" data-open-lab>查看本局图表与事件 →</a>`;$('#result-card').hidden=false;$('#play-again').onclick=reset;}
+function showResult(){resetInput();persistReport(true);resultShown=true;cancelMode();const win=world.result==='victory';$('#result-card').innerHTML=`<span class="eyebrow">${win?'MISSION ACCOMPLISHED':'MISSION FAILED'}</span><h1>${win?'棱镜，照亮胜利。':'基地已失守。'}</h1><p>${win?'敌方建造厂已摧毁，你取得了棱镜盆地的控制权。':'你的建造厂已被摧毁。尝试提前部署防御塔，并让生产建筑持续工作。'}</p><div class="result-numbers"><span><b>${fmt(world.time)}</b><small>作战用时</small></span><span><b>${world.stats[0].kills}</b><small>摧毁目标</small></span><span><b>${world.stats[0].produced}</b><small>生产部队</small></span></div><button class="primary full" id="play-again">再来一局</button><a class="result-lab" href="lab.html#reports" target="prism-lab" data-open-lab>查看本局图表与事件 →</a>`;$('#result-card').hidden=false;$('#play-again').onclick=reset;}
 
 document.addEventListener('click',event=>{
   const b=event.target.closest('button');if(!b)return;
@@ -147,9 +245,16 @@ document.addEventListener('click',event=>{
 });
 $('#command-wheel').addEventListener('click',event=>{if(event.target.id!=='wheel-items'&&event.target.id!=='command-wheel'||!wheel)return;const pick=wheelPick(pos(event),wheel.geometry,wheel.items.length);if(pick.kind==='item')runWheelItem(pick.index);});
 $('#command-wheel').addEventListener('contextmenu',event=>{event.preventDefault();cancelField();});
-function cancelField(){if(cancelCoreGesture())return;if(wheel){closeWheel();updateUI(true);return;}if(mode){cancelMode();updateUI(true);}else select([]);}
+function cancelField(){if(cancelGesture())return;if(wheel){closeWheel();updateUI(true);return;}if(mode){cancelMode();updateUI(true);}else select([]);}
 $('#start-btn').onclick=start;$('#pause-btn').onclick=togglePause;$('#cancel-mode').onclick=cancelMode;$('#select-army').onclick=allArmy;$('#attack-btn').onclick=attackMode;$('#stop-btn').onclick=stopSelected;$('#deselect-btn').onclick=cancelField;
-$('#home-btn').onclick=()=>{closeWheel();focus(world.base(0));};$('#overview-btn').onclick=()=>{closeWheel();renderer.overview();updateUI(true);};$('#zoom-in').onclick=()=>renderer.zoom(1.2);$('#zoom-out').onclick=()=>renderer.zoom(1/1.2);
+$('#home-btn').onclick=focusHome;$('#overview-btn').onclick=()=>{closeWheel();renderer.overview();updateUI(true);};$('#zoom-in').onclick=()=>renderer.zoom(1.2);$('#zoom-out').onclick=()=>renderer.zoom(1/1.2);
+for (const kind of ['box','add']) $('#'+kind+'-btn').onclick = () => {
+  if (ensureStarted()) setMode(mode?.kind === kind ? null : {kind})
+}
+$('#focus-btn').onclick = focusTroops
+$('#confirm-build').onclick = () => {
+  if (mode?.kind === 'build' && mode.preview && ensureStarted()) deploy(mode.preview)
+}
 $('#select-type').onclick=selectType;$('#waypoints-btn').onclick=waypointMode;
 $('#help-btn').onclick=()=>{if(started)paused=true;$('#unit-reference').innerHTML='<table><thead><tr><th>兵种</th><th>伤害</th><th>射程</th><th>速度</th><th>视野</th><th>减伤</th></tr></thead><tbody>'+Object.keys(UNITS).map(type=>{const u={team:0,kind:'unit',type},d=world.unitStats(u);return `<tr><td>${d.name}</td><td>${Number(d.damage.toFixed(1))}</td><td>${d.range}</td><td>${Number(d.speed.toFixed(1))}</td><td>${visionRadius(u)}</td><td>${Math.round((1-d.incomingDamage)*100)}%</td></tr>`;}).join('')+'</tbody></table>';$('#help-dialog').showModal();updateUI(true);};
 function syncOrientationButton(){const locked=!!document.fullscreenElement,button=$('#orientation-btn');button.textContent=locked?'⤡':'⛶';button.setAttribute('aria-pressed',String(locked));button.title=locked?'退出全屏横屏':'全屏横屏（锁定方向）';button.setAttribute('aria-label',locked?'退出全屏横屏':'全屏横屏并锁定方向');}
@@ -174,7 +279,7 @@ function issueCommand(ids,p,targetId,attackMove,append){
   if(!result.ok)toast(result.reason);
   else if(result.rejected)toast(`${result.accepted} 个单位接受指令，${result.rejected} 个无法到达或队列已满`);
   else if(result.adjusted)toast('目标不可通行，已选择附近陆地');
-  else if(result.queued)toast(`已追加后续指令 · Shift 可继续添加`);
+  else if(result.queued)toast(touchUI()?'已追加后续指令':'已追加后续指令 · Shift 可继续添加');
   else if(paused)toast('指令已记录，继续战斗后执行');
   updateUI(true);
 }
@@ -191,11 +296,41 @@ function assignCore(coreId,buildingId){
   if(result.ok){select([buildingId]);closeWheel();}
   return result;
 }
-function fieldClick(sx,sy,right=false,shift=false){
+function refreshPlacement() {
+  const {type, preview} = mode
+  const result = world.placement(0,type,preview.x,preview.y)
+  renderer.placement = {...preview, type, ...result, touch:true}
+  const inView = renderer.visible(preview.x, preview.y, 0)
+  $('#confirm-build').hidden = false
+  $('#confirm-build').disabled = !result.ok || !inView
+  $('#mode-text').textContent = !inView ? '预览在屏幕外' : result.ok ? BUILDINGS[type].name+' · 拖动微调' : result.reason
+}
+
+function deploy(p) {
+  const result = world.deployBuilding(0,mode.type,p.x,p.y)
+  if (!result.ok) { toast(result.reason); return }
+  cancelMode()
+  toast('建筑已放置并开始运行')
+  updateUI(true)
+}
+
+function fieldClick(sx,sy,right=false,shift=false,touch=false,hit=renderer.hit(sx,sy)) {
   if(right){cancelField();return;}
   if(!ensureStarted())return;
-  const p=renderer.world(sx,sy),hit=renderer.hit(sx,sy),sel=selected(),action=fieldAction({mode,selection:sel,hit,shift});
-  if(action.kind==='build'){const result=world.deployBuilding(0,mode.type,p.x,p.y);if(result.ok){cancelMode();toast('建筑已放置并开始运行');updateUI(true);}else toast(result.reason);return;}
+  const p=renderer.world(sx,sy)
+  if (mode?.kind === 'box' || mode?.kind === 'add') {
+    if (hit?.team === 0 && hit.kind === 'unit') {
+      const add = mode.kind === 'add'
+      select([hit.id],add,add)
+    }
+    return
+  }
+  const sel=selected(),action=fieldAction({mode,selection:sel,hit,shift});
+  if (action.kind === 'build') {
+    if (touch) { mode.preview = p; refreshPlacement() }
+    else deploy(p)
+    return
+  }
   if(action.kind==='rally'){if(setRally(action.building||world.byId(mode?.id),p)&&mode?.kind==='rally')cancelMode();return;}
   if(action.kind==='attack'||action.kind==='waypoints'){
     if(hit?.kind==='core'&&hit.team===1){toast('核心不能被武器攻击');return;}
@@ -210,130 +345,395 @@ function fieldClick(sx,sy,right=false,shift=false){
   if(action.kind==='command'){issueCommand(action.movers.map(e=>e.id),hit?.kind==='core'&&hit.team===-1?hit:p,action.targetId,false,shift);return;}
   select([]);
 }
-const pointers=new Map(),cameraKeys=new Set();let gesture=null,pinch=null,multiTouch=false,hoverPosition=null,coreHoldTimer=null;
-function pos(e){const r=canvas.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};}
-function clearCorePreview(){clearTimeout(coreHoldTimer);coreHoldTimer=null;renderer.coreHold=null;renderer.coreDrag=null;$('#core-drag-status').hidden=true;}
-function cancelCoreGesture(){
-  if(!gesture?.coreCandidate&&!gesture?.coreActive&&!gesture?.buildingCandidate&&!gesture?.wheelActive)return false;
-  clearCorePreview();closeWheel();gesture=null;renderer.box=null;canvas.style.cursor='default';return true;
+const touchButtons = '.field-dock button, .mode-banner button, .core-card, .capture-hud, .wheel-item'
+const pointers = new Map(), cameraKeys = new Set(), mini = $('#minimap')
+let gesture = null, pinch = null, miniPointer = null, hoverPosition = null, holdTimer = null, lastTap = null
+let buttonPress = null, lastButtonTouch = -Infinity
+
+function pos(e) {
+  const r = canvas.getBoundingClientRect()
+  return {x:e.clientX-r.left, y:e.clientY-r.top}
 }
-function activateBuildingWheel(){
-  const g=gesture,b=world.byId(g?.buildingCandidate);if(!g||!b||!started||world.result){clearCorePreview();return;}
-  clearTimeout(coreHoldTimer);coreHoldTimer=null;renderer.coreHold=null;renderer.box=null;g.box=false;g.wheelActive=true;g.choice=null;openWheel(b,true);g.wheelEntered=!!wheel&&wheelPick(g.last,wheel.geometry,wheel.items.length).kind!=='outside';
+
+function clearHold() {
+  clearTimeout(holdTimer)
+  renderer.coreHold = renderer.boxHold = null
 }
-function updateHeldWheel(p){
-  if(!gesture?.wheelActive||!wheel)return;positionWheel();if(!wheel){cancelCoreGesture();return;}
-  const pick=wheelPick(p,wheel.geometry,wheel.items.length);gesture.choice=pick.kind==='item'?pick.index:null;if(pick.kind!=='outside')gesture.wheelEntered=true;
-  for(const button of $('#command-wheel').querySelectorAll('[data-wheel-index]'))button.classList.toggle('hovered',Number(button.dataset.wheelIndex)===gesture.choice);
-  if(pick.kind==='outside'&&gesture.drag&&gesture.wheelEntered){const c=world.byId(gesture.coreCandidate);if(c&&c.dock===gesture.sourceId){gesture.wheelActive=false;activateCoreGesture();}else $('#wheel-hint').textContent='此建筑没有可拉走的核心';}
+
+function endGesture() {
+  clearHold()
+  gesture = null
+  renderer.box = renderer.coreDrag = null
+  $('#core-drag-status').hidden = true
+  canvas.style.cursor = mode ? 'crosshair' : 'default'
 }
-function activateCoreGesture(){
-  const g=gesture,c=world.byId(g?.coreCandidate);
-  if(!g||!c||!started||world.result||(g.holdRequired&&c.dock!==g.sourceId)){clearCorePreview();return false;}
-  clearTimeout(coreHoldTimer);coreHoldTimer=null;g.coreActive=true;g.box=false;renderer.box=null;renderer.coreHold=null;
-  select([c.id]);canvas.style.cursor='grabbing';
-  $('#core-drag-status').hidden=false;
-  updateCorePreview(g.last,true);
-  return true;
+
+function cancelGesture() {
+  if (!gesture) return false
+  const { kind, original, preview } = gesture
+  endGesture()
+  closeWheel()
+  if (kind === 'wheel' || kind === 'core') {
+    selection.clear()
+    for (const id of original) if (world.canSee(0,world.byId(id))) selection.add(id)
+    selectionUI()
+  }
+  if (kind === 'adjust' && mode?.kind === 'build') {
+    mode.preview = preview
+    refreshPlacement()
+  }
+  return true
 }
+
+function resetInput() {
+  cancelGesture()
+  pointerOnWheel = false
+  cameraKeys.clear()
+  pointers.clear()
+  buttonPress = miniPointer = pinch = lastTap = hoverPosition = renderer.hover = renderer.groundHover = null
+  if (!mode?.preview) renderer.placement = null
+}
+
+function activateBuildingWheel() {
+  const g = gesture, b = world.byId(g.buildingCandidate)
+  if (!b || !started || world.result) return cancelGesture()
+  g.kind = 'wheel'
+  g.choice = null
+  openWheel(b,true)
+  g.wheelEntered = !!wheel && wheelPick(g.last,wheel.geometry,wheel.items.length).kind !== 'outside'
+}
+
+function updateHeldWheel(p) {
+  positionWheel()
+  if (!wheel) return cancelGesture()
+  const pick = wheelPick(p,wheel.geometry,wheel.items.length)
+  gesture.choice = pick.kind === 'item' ? pick.index : null
+  if (pick.kind !== 'outside') gesture.wheelEntered = true
+  for (const button of $('#command-wheel').querySelectorAll('[data-wheel-index]')) {
+    button.classList.toggle('hovered',Number(button.dataset.wheelIndex) === gesture.choice)
+  }
+  if (pick.kind === 'outside' && gesture.wheelEntered) {
+    const c = world.byId(gesture.coreCandidate)
+    if (c && c.dock === gesture.sourceId) activateCoreGesture()
+    else $('#wheel-hint').textContent = '此建筑没有可拉走的核心'
+  }
+}
+
+function activateCoreGesture() {
+  const g = gesture, c = world.byId(g.coreCandidate)
+  if (!c || !started || world.result || c.dock !== g.sourceId) return cancelGesture()
+  g.kind = 'core'
+  select([c.id])
+  canvas.style.cursor = 'grabbing'
+  $('#core-drag-status').hidden = false
+  updateCorePreview(g.last,true)
+}
+
 function updateCorePreview(p,force=false){
-  if(!gesture?.coreActive)return;
-  if(!world.byId(gesture.coreCandidate)||world.result){cancelCoreGesture();return;}
+  if(gesture?.kind!=='core')return;
+  if(!world.byId(gesture.coreCandidate)||world.result){cancelGesture();return;}
   const previous=renderer.coreDrag,now=performance.now();
   if(!force&&previous&&now-previous.updatedAt<70){previous.pointer=p;return;}
-  const inside=p.x>=0&&p.y>=0&&p.x<=renderer.width&&p.y<=renderer.height;
-  const point=renderer.world(p.x,p.y),hit=inside?renderer.hit(p.x,p.y):null;
+  const r = canvas.getBoundingClientRect()
+  const inside = p.x >= 0 && p.y >= 0 && p.x <= renderer.width && p.y <= renderer.height &&
+    (!gesture.touch || document.elementFromPoint(r.left+p.x,r.top+p.y) === canvas)
+  const point=renderer.world(p.x,p.y),hit=inside?renderer.hit(p.x,p.y,gesture.touch):null;
   const preview=inside?previewCoreDrop(world,gesture.coreCandidate,point,hit):{ok:false,label:'移回战场后松手，或取消调度'};
   renderer.coreDrag={coreId:gesture.coreCandidate,pointer:p,preview,updatedAt:now};
   const core=world.byId(gesture.coreCandidate),text=`核心 ${String(core.serial).padStart(2,'0')} · ${gesture.drag?preview.label:'已抓取 · 拖动调度，原地松开仅选中'} · ${gesture.pointerType==='mouse'?'右键 / Esc':'双指'}取消`;
   const status=$('#core-drag-status');if(status.textContent!==text)status.textContent=text;status.dataset.valid=String(preview.ok);
 }
-function updateCoreGesture(dt){
-  if(!gesture?.coreActive)return;
-  const p=gesture.last;
-  if(gesture.drag&&p.x>=0&&p.y>=0&&p.x<=renderer.width&&p.y<=renderer.height){
-    const edge=28,dx=p.x<edge?1-p.x/edge:p.x>renderer.width-edge?-(p.x-renderer.width+edge)/edge:0,dy=p.y<edge?1-p.y/edge:p.y>renderer.height-edge?-(p.y-renderer.height+edge)/edge:0;
-    if(dx||dy)renderer.pan(dx*320*dt,dy*320*dt);
+
+function updateBox(g) {
+  const {x,y} = renderer.screen(g.origin.x,g.origin.y)
+  const ids = unitsInBox(world.all(0,'unit'),g.origin,renderer.world(g.last.x,g.last.y),g.touch ? 4/renderer.camera.z : 0)
+  renderer.box = {x1:x, y1:y, x2:g.last.x, y2:g.last.y, ids, touch:g.touch, add:g.shift || mode?.kind === 'add'}
+}
+
+function adjustPreview(g) {
+  const p = renderer.world(g.last.x,g.last.y)
+  mode.preview = { x:g.preview.x+p.x-g.origin.x, y:g.preview.y+p.y-g.origin.y }
+  refreshPlacement()
+}
+
+function updateGesture(dt) {
+  const g = gesture
+  if (!g || !['core','box','adjust'].includes(g.kind)) return
+  if (g.drag && (g.touch || g.kind === 'core')) {
+    const delta = edgeScroll(g.last,renderer.width,renderer.height)
+    if (delta.x || delta.y) {
+      renderer.pan(delta.x*320*dt,delta.y*320*dt)
+      if (g.kind === 'adjust' && mode?.preview) adjustPreview(g)
+    }
   }
-  updateCorePreview(p);
+  if (g.kind === 'core') updateCorePreview(g.last)
+  if (g.kind === 'box' && g.drag && g.touch) updateBox(g)
 }
 function updateHover(){
-  if(!hoverPosition)return;
+  if(!hoverPosition || gesture?.touch || pinch)return;
   const p=hoverPosition,w=renderer.world(p.x,p.y);renderer.hover=renderer.hit(p.x,p.y);renderer.groundHover=w;
-  if(mode?.kind==='build'){const placement=world.placement(0,mode.type,w.x,w.y);renderer.placement={...w,type:mode.type,...placement};}
+  if(mode?.kind==='build'&&!mode.preview){const placement=world.placement(0,mode.type,w.x,w.y);renderer.placement={...w,type:mode.type,...placement};}
   const action=fieldAction({mode,selection:selected(),hit:renderer.hover});
-  canvas.style.cursor=gesture?.coreActive?'grabbing':gesture?.drag&&!gesture.box?'grabbing':['protected-core','cannot-attack','cannot-collect','cannot-capture'].includes(action.kind)||(action.kind==='dock'&&!BUILDINGS[action.building.type].acceptsCore)?'not-allowed':['build','attack','waypoints','command','rally'].includes(action.kind)?'crosshair':renderer.hover?'pointer':'default';
+  canvas.style.cursor=['core','pan'].includes(gesture?.kind)?'grabbing':['protected-core','cannot-attack','cannot-collect','cannot-capture'].includes(action.kind)||(action.kind==='dock'&&!BUILDINGS[action.building.type].acceptsCore)?'not-allowed':['build','attack','waypoints','command','rally'].includes(action.kind)?'crosshair':renderer.hover?'pointer':'default';
 }
-canvas.addEventListener('contextmenu',e=>{e.preventDefault();cancelCoreGesture();});
-function pointerStart(e){
-  e.preventDefault();if(e.button===2&&cancelCoreGesture())return;
-  canvas.setPointerCapture(e.pointerId);const p=pos(e);pointers.set(e.pointerId,p);
-  if(pointers.size===2){multiTouch=true;const[a,b]=[...pointers.values()];pinch={d:Math.hypot(a.x-b.x,a.y-b.y),x:(a.x+b.x)/2,y:(a.y+b.y)/2};clearCorePreview();closeWheel();renderer.box=null;gesture=null;hoverPosition=null;return;}
-  const mouse=e.pointerType==='mouse';
-  const hit=renderer.hit(p.x,p.y),allowed=started&&!world.result&&!mode&&e.button===0,core=allowed?coreFromHit(world,hit):null,building=allowed&&hit?.team===0&&hit.kind==='building'&&!hit.construction?hit:null;
-  if(wheel)closeWheel();
-  gesture={id:e.pointerId,start:p,last:p,drag:false,button:e.button,box:mouse&&e.button===0&&!mode,shift:e.shiftKey,pointerType:e.pointerType,coreCandidate:core?.id,buildingCandidate:building?.id,sourceId:core?.dock,holdRequired:!!building,coreActive:false,wheelActive:false};
-  if(building||core){renderer.coreHold={coreId:core?.id,entityId:hit.id,startedAt:performance.now(),duration:CORE_HOLD_MS};coreHoldTimer=setTimeout(building?activateBuildingWheel:activateCoreGesture,CORE_HOLD_MS);}
+function armHold(g, hit, building, core) {
+  const box = !building && !core && g.touch && (!hit || hit.kind === 'unit' && hit.team === 0)
+  if (!building && !core && !box) return
+  const duration = box ? BOX_HOLD_MS : CORE_HOLD_MS
+  const hold = {startedAt:performance.now(), duration}
+  if (box) renderer.boxHold = {...hold, ...g.start}
+  else renderer.coreHold = {...hold, coreId:core?.id, entityId:hit.id}
+  holdTimer = setTimeout(() => {
+    if (gesture !== g || g.kind !== 'pending') return
+    clearHold()
+    lastTap = null
+    if (building) activateBuildingWheel()
+    else if (core) activateCoreGesture()
+    else {
+      g.kind = 'box'
+      renderer.boxHold = {...g.start, ready:true}
+    }
+  },duration)
 }
-canvas.addEventListener('pointerdown',pointerStart);
-// A second finger may land on the newly opened wheel rather than the canvas.
-document.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&e.target!==canvas&&pointers.size)pointerStart(e);},true);
 
-canvas.addEventListener('pointermove',e=>{
-  // A second mouse button changes buttons on pointermove rather than producing
-  // another pointerdown while the primary button is held.
-  if((e.buttons&2)&&(gesture?.coreCandidate||gesture?.coreActive||gesture?.buildingCandidate||gesture?.wheelActive)){cancelCoreGesture();return;}
-  const p=pos(e);if(e.pointerType==='mouse'){hoverPosition=p;updateHover();}
-  if(!pointers.has(e.pointerId))return;pointers.set(e.pointerId,p);
-  if(pointers.size>=2){const[a,b]=[...pointers.values()],d=Math.hypot(a.x-b.x,a.y-b.y),x=(a.x+b.x)/2,y=(a.y+b.y)/2;if(pinch){renderer.zoom(d/Math.max(1,pinch.d),x,y);renderer.pan(x-pinch.x,y-pinch.y);}pinch={d,x,y};return;}
-  if(!gesture||multiTouch)return;
-  if(Math.hypot(p.x-gesture.start.x,p.y-gesture.start.y)>(e.pointerType==='mouse'?5:9)){
-    if((gesture.coreCandidate||gesture.buildingCandidate)&&!gesture.coreActive&&!gesture.wheelActive){
-      if(!gesture.holdRequired)activateCoreGesture();
-      else{clearCorePreview();gesture.coreCandidate=null;gesture.buildingCandidate=null;}
-    }
-    gesture.drag=true;
+function pointerStart(e) {
+  e.preventDefault()
+  if (e.button === 2 && cancelGesture()) return
+  const touch = e.pointerType === 'touch', mouse = e.pointerType === 'mouse'
+  if (miniPointer !== null || !e.isPrimary && !pointers.size && touch) return
+  const p = pos(e)
+  canvas.setPointerCapture(e.pointerId)
+  pointers.set(e.pointerId,p)
+  if (pointers.size > 1) {
+    cancelGesture()
+    closeWheel()
+    lastTap = null
+    pinch = cameraAnchor(pointers,renderer)
+    return
   }
-  if(gesture.wheelActive){gesture.last=p;updateHeldWheel(p);return;}
-  if(gesture.coreActive){gesture.last=p;updateCorePreview(p);return;}
-  if(gesture.drag){if(gesture.box)renderer.box={x1:gesture.start.x,y1:gesture.start.y,x2:p.x,y2:p.y};else renderer.pan(p.x-gesture.last.x,p.y-gesture.last.y);}
-  gesture.last=p;
-});
-function pointerEnd(e,cancelled=false){
-  const p=pos(e);pointers.delete(e.pointerId);
-  if(multiTouch){if(!pointers.size){multiTouch=false;pinch=null;gesture=null;}return;}
-  if(gesture?.id===e.pointerId&&!cancelled){
-    if(gesture.wheelActive&&gesture.drag)updateHeldWheel(p);
-    if(gesture.wheelActive){const index=gesture.choice;if(wheel){wheel.held=false;for(const b of $('#command-wheel').querySelectorAll('.hovered'))b.classList.remove('hovered');}if(index!==null&&index!==undefined)runWheelItem(index);else if(wheel&&wheelPick(p,wheel.geometry,wheel.items.length).kind==='outside')closeWheel();}
-    else if(gesture.coreActive){
-      if(gesture.drag){updateCorePreview(p,true);const {preview,coreId}=renderer.coreDrag||{};
-        if(!preview?.ok)toast(preview?.label||'调度已取消');
-        else if(preview.kind==='dock')assignCore(coreId,preview.buildingId);
-        else if(preview.kind==='move')issueCommand([coreId],preview.point,null,false,false);
-      }
-    }
-    else if(gesture.drag&&gesture.box){const b=renderer.box;if(b&&started&&!world.result){select(world.all(0,'unit').filter(e=>{const p=renderer.screen(e.x,e.y);return p.x>=Math.min(b.x1,b.x2)&&p.x<=Math.max(b.x1,b.x2)&&p.y>=Math.min(b.y1,b.y2)&&p.y<=Math.max(b.y1,b.y2);}).map(e=>e.id),gesture.shift);}}
-    else if(!gesture.drag&&gesture.button!==1)fieldClick(p.x,p.y,gesture.button===2,gesture.shift);
+  if (touch) {
+    hoverPosition = renderer.hover = renderer.groundHover = null
+    if (!mode?.preview) renderer.placement = null
   }
-  if(cancelled)closeWheel();clearCorePreview();renderer.box=null;gesture=null;updateHover();updateUI(true);
+  const hit = renderer.hit(p.x,p.y,touch)
+  const allowed = started && !world.result && !mode && e.button === 0
+  const core = allowed ? coreFromHit(world,hit) : null
+  const building = allowed && hit?.team === 0 && hit.kind === 'building' && !hit.construction ? hit : null
+  const origin = renderer.world(p.x,p.y), preview = mode?.preview
+  const onPreview = touch && preview && Math.hypot(origin.x-preview.x,origin.y-preview.y)*renderer.camera.z <= Math.max(26,BUILDINGS[mode.type].r*renderer.camera.z+8)
+  const action = dragAction({mouse, button:e.button, mode:mode?.kind, onPreview, freeCore:core && !building})
+  closeWheel()
+  gesture = {id:e.pointerId, kind:'pending', start:p, last:p, origin, preview, action, drag:false, touch,
+    button:e.button, shift:e.shiftKey, pointerType:e.pointerType, original:[...selection], hitId:hit?.id,
+    coreCandidate:core?.id, buildingCandidate:building?.id, sourceId:core?.dock}
+  if (allowed) armHold(gesture,hit,building,core)
 }
-canvas.addEventListener('pointerup',e=>pointerEnd(e));canvas.addEventListener('pointercancel',e=>pointerEnd(e,true));canvas.addEventListener('wheel',e=>{e.preventDefault();const p=pos(e);renderer.zoom(Math.exp(-e.deltaY*.0014),p.x,p.y);},{passive:false});
-canvas.addEventListener('lostpointercapture',e=>{if(pointers.has(e.pointerId))pointerEnd(e,true);});
-canvas.addEventListener('pointerleave',()=>{hoverPosition=null;renderer.hover=null;renderer.groundHover=null;if(!gesture)renderer.placement=null;});
-canvas.addEventListener('dblclick',e=>{if(!started||mode||e.button!==0)return;const p=pos(e),hit=renderer.hit(p.x,p.y);if(hit?.team===0&&hit.kind==='unit')select(world.all(0,'unit').filter(u=>u.type===hit.type&&renderer.visible(u.x,u.y,0)).map(u=>u.id),e.shiftKey);else if(hit?.team===0&&['barracks','factory'].includes(hit.type))showProduction(hit.id);});
-$('#minimap').addEventListener('contextmenu',e=>e.preventDefault());$('#minimap').addEventListener('pointerdown',e=>{e.preventDefault();if(e.button===2){cancelField();return;}if(e.button!==0)return;const r=e.target.getBoundingClientRect();renderer.camera.x=(e.clientX-r.left)/r.width*MAP.w;renderer.camera.y=(e.clientY-r.top)/r.height*MAP.h;renderer.clampCamera();});
-document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)||document.querySelector('dialog[open]'))return;const k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright'].includes(k)){e.preventDefault();cameraKeys.add(k);return;}if(e.repeat||e.ctrlKey||e.metaKey||e.altKey)return;if(k==='escape'){if(!cancelCoreGesture()){if(wheel){closeWheel();}else cancelMode();updateUI(true);}return;}if(gesture?.coreActive||gesture?.wheelActive)return;if(k===' '){e.preventDefault();togglePause();return;}if(k==='f')allArmy();if(k==='a')attackMode();if(k==='s')stopSelected();if(k==='h')$('#home-btn').click();if(k==='c')focusCapture();if(k==='+'||k==='=')renderer.zoom(1.15);if(k==='-')renderer.zoom(1/1.15);});
+
+canvas.addEventListener('contextmenu',e => {
+  e.preventDefault()
+  if (gesture?.button === 0 && !gesture.touch && e.button === 2) cancelGesture()
+})
+canvas.addEventListener('pointerdown',pointerStart)
+// The second finger can land on the HUD or a wheel that appeared under it.
+document.addEventListener('pointerdown',e => {
+  if (e.pointerType !== 'touch') { lastTap = null; return }
+  if (!touchUI()) {
+    document.documentElement.classList.add('touch-ui')
+    renderer.resize()
+  }
+  buttonPress = null
+  if (e.target === canvas) return
+  lastTap = null
+  if (pointers.size || miniPointer !== null) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (pointers.size) pointerStart(e)
+    return
+  }
+  const button = e.target.closest(touchButtons)
+  if (!button) return
+  lastButtonTouch = performance.now()
+  if (e.isPrimary && !button.disabled) buttonPress = {button,id:e.pointerId,x:e.clientX,y:e.clientY}
+},true)
+
+// Chrome can discard the synthetic click just after a fling. Commit one
+// stationary touch on release and leave mouse, keyboard and AT clicks native.
+document.addEventListener('pointermove',e => {
+  const b = buttonPress
+  if (b?.id === e.pointerId && Math.hypot(e.clientX-b.x,e.clientY-b.y) > TAP_SLOP) buttonPress = null
+},true)
+document.addEventListener('pointercancel',() => { buttonPress = null },true)
+document.addEventListener('pointerup',e => {
+  const b = buttonPress
+  if (b?.id !== e.pointerId) return
+  buttonPress = null
+  lastButtonTouch = performance.now()
+  if (Math.hypot(e.clientX-b.x,e.clientY-b.y) <= TAP_SLOP &&
+      b.button.contains(document.elementFromPoint(e.clientX,e.clientY))) b.button.click()
+},true)
+field.addEventListener('click',e => {
+  if (!e.isTrusted || !e.detail || performance.now()-lastButtonTouch > 500) return
+  if (e.pointerType && e.pointerType !== 'touch') return
+  if (!e.target.closest(touchButtons)) return
+  e.stopPropagation()
+  e.preventDefault()
+},true)
+function movePointer(g, p) {
+  const wasDragging = g.drag, from = wasDragging ? g.last : g.start
+  g.last = p
+  if (!wasDragging) {
+    if (Math.hypot(p.x-g.start.x,p.y-g.start.y) <= (g.touch ? TAP_SLOP : 5)) return
+    g.drag = true
+    clearHold()
+    lastTap = null
+    if (g.kind === 'pending') {
+      if (g.action === 'core') return activateCoreGesture()
+      g.kind = g.action
+    }
+  }
+  if (g.kind === 'wheel') updateHeldWheel(p)
+  else if (g.kind === 'core') updateCorePreview(p)
+  else if (g.kind === 'box') updateBox(g)
+  else if (g.kind === 'adjust' && mode?.preview) adjustPreview(g)
+  else if (g.kind === 'pan') renderer.pan(p.x-from.x,p.y-from.y)
+}
+
+canvas.addEventListener('pointermove',e => {
+  if ((e.buttons & 2) && gesture?.button === 0) { cancelGesture(); return }
+  const p = pos(e)
+  if (e.pointerType === 'mouse') { hoverPosition = p; updateHover() }
+  if (!pointers.has(e.pointerId)) return
+  pointers.set(e.pointerId,p)
+  if (pinch) panZoom(pointers,pinch,renderer)
+  else if (gesture?.id === e.pointerId) movePointer(gesture,p)
+})
+
+function finishTap(g) {
+  if (g.button === 1) return
+  if (!g.touch) return fieldClick(g.last.x,g.last.y,g.button === 2,g.shift)
+  // A moving unit can leave the fingertip before release. Never retarget
+  // a tap to another unit or an unseen enemy during that gap.
+  const hit = world.byId(g.hitId), p = g.start
+  if (g.hitId != null && (!world.canSee(0,hit) || hit.dock)) { lastTap = null; return }
+  const tap = !mode && hit?.team === 0 && hit.kind === 'unit' ? {...p, id:hit.id, time:performance.now()} : null
+  if (tap && doubleTap(lastTap,tap)) {
+    lastTap = null
+    selectOnScreen(hit)
+    return
+  }
+  lastTap = tap
+  fieldClick(p.x,p.y,false,g.shift,true,hit || null)
+}
+
+function finishWheel(g) {
+  if (!wheel) return
+  wheel.held = false
+  for (const b of $('#command-wheel').querySelectorAll('.hovered')) b.classList.remove('hovered')
+  if (g.choice != null) runWheelItem(g.choice)
+  else if (wheelPick(g.last,wheel.geometry,wheel.items.length).kind === 'outside') closeWheel()
+}
+
+function finishCore(g) {
+  if (!g.drag) return
+  updateCorePreview(g.last,true)
+  const {preview, coreId} = renderer.coreDrag || {}
+  if (!preview?.ok) { cancelGesture(); toast(preview?.label || '调度已取消') }
+  else if (preview.kind === 'dock') assignCore(coreId,preview.buildingId)
+  else if (preview.kind === 'move') issueCommand([coreId],preview.point,null,false,false)
+}
+
+function finishBox(g) {
+  if (!started || world.result) return
+  if (!g.drag) {
+    const hit = world.byId(g.hitId)
+    if (hit?.team === 0 && hit.kind === 'unit') select([hit.id])
+    return
+  }
+  const {ids,add} = renderer.box
+  if (!ids.length && g.touch) { toast('未框到己方部队'); return }
+  select(ids,add)
+}
+
+function pointerEnd(e,cancelled=false) {
+  if (!pointers.delete(e.pointerId)) return
+  if (pinch) {
+    pinch = cameraAnchor(pointers,renderer)
+    return
+  }
+  const g = gesture
+  if (g?.id !== e.pointerId) return
+  if (cancelled) cancelGesture()
+  else {
+    // Some WebViews coalesce the final movement into pointerup.
+    movePointer(g,pos(e))
+    if (gesture !== g) return
+    if (g.kind === 'pending') { gesture = null; finishTap(g) }
+    else if (g.kind === 'wheel') finishWheel(g)
+    else if (g.kind === 'core') finishCore(g)
+    else if (g.kind === 'box') finishBox(g)
+    endGesture()
+  }
+  updateHover()
+  updateUI(true)
+}
+
+canvas.addEventListener('pointerup',e => pointerEnd(e))
+for (const event of ['pointercancel','lostpointercapture']) canvas.addEventListener(event,e => pointerEnd(e,true))
+canvas.addEventListener('wheel',e => {
+  e.preventDefault()
+  const p = pos(e)
+  renderer.zoom(Math.exp(-e.deltaY*.0014),p.x,p.y)
+},{passive:false})
+canvas.addEventListener('pointerleave',() => {
+  hoverPosition = renderer.hover = renderer.groundHover = null
+  if (!gesture && !mode?.preview) renderer.placement = null
+})
+canvas.addEventListener('dblclick',e => {
+  if (e.sourceCapabilities?.firesTouchEvents || !started || mode || e.button !== 0) return
+  const p = pos(e), hit = renderer.hit(p.x,p.y)
+  if (hit?.team === 0 && hit.kind === 'unit') selectOnScreen(hit,e.shiftKey)
+  else if (hit?.team === 0 && ['barracks','factory'].includes(hit.type)) showProduction(hit.id)
+})
+
+function moveMini(e) {
+  if (miniPointer !== e.pointerId) return
+  const r = mini.getBoundingClientRect()
+  focus({x:(e.clientX-r.left)/r.width*MAP.w, y:(e.clientY-r.top)/r.height*MAP.h})
+}
+mini.addEventListener('contextmenu',e => e.preventDefault())
+mini.addEventListener('pointerdown',e => {
+  e.preventDefault()
+  if (e.button === 2) { cancelField(); return }
+  if (e.button !== 0 || !e.isPrimary || pointers.size) return
+  closeWheel()
+  miniPointer = e.pointerId
+  mini.setPointerCapture(miniPointer)
+  moveMini(e)
+})
+mini.addEventListener('pointermove',moveMini)
+for (const event of ['pointerup','pointercancel','lostpointercapture']) mini.addEventListener(event,e => {
+  if (e.type === 'pointerup') moveMini(e)
+  if (miniPointer === e.pointerId) miniPointer = null
+})
+
+document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)||document.querySelector('dialog[open]'))return;const k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright'].includes(k)){e.preventDefault();cameraKeys.add(k);return;}if(e.repeat||e.ctrlKey||e.metaKey||e.altKey)return;if(k==='escape'){if(!cancelGesture()){if(wheel){closeWheel();}else cancelMode();updateUI(true);}return;}if(gesture||pinch)return;if(k===' '){e.preventDefault();togglePause();return;}if(k==='f')allArmy();if(k==='a')attackMode();if(k==='s')stopSelected();if(k==='h')$('#home-btn').click();if(k==='c')focusCapture();if(k==='+'||k==='=')renderer.zoom(1.15);if(k==='-')renderer.zoom(1/1.15);});
 document.addEventListener('keyup',e=>cameraKeys.delete(e.key.toLowerCase()));
-window.addEventListener('blur',()=>{pointerOnWheel=false;closeWheel();clearCorePreview();cameraKeys.clear();pointers.clear();gesture=null;pinch=null;multiTouch=false;renderer.box=null;hoverPosition=null;renderer.hover=null;renderer.groundHover=null;});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelCoreGesture();if(started&&!world.result){paused=true;accumulator=0;}persistReport(true);}});
+window.addEventListener('blur',() => { resetInput(); closeWheel() })
+document.addEventListener('visibilitychange',() => {
+  if (!document.hidden) return
+  resetInput()
+  closeWheel()
+  if (started && !world.result) { paused = true; accumulator = 0 }
+  persistReport(true)
+})
 window.addEventListener('pagehide',()=>persistReport(true));
 window.addEventListener('storage',event=>{if([BALANCE_KEY,MAP_KEY,null].includes(event.key)){updateBalanceNotice();toast('实验室配置已更新，下局开始时应用。');}});
 window.addEventListener('focus',updateBalanceNotice);
 document.addEventListener('click',event=>{if(event.target.closest('#open-lab,[data-open-lab]')){if(started)paused=true;persistReport(true);updateUI(true);}});
 $('#export-report').onclick=()=>{if(!started){toast('请先开始一局作战以记录图表。');return;}const report=recorder.toJSON(world);downloadJSON(report,`prism-match-${report.matchId}.json`);toast('已导出本局历史、配置和调试标记');};
-window.addEventListener('resize',()=>{if(gesture?.wheelActive||gesture?.coreActive)cancelCoreGesture();positionWheel();});
+window.addEventListener('resize',() => { resetInput(); positionWheel() })
 
 if(document.modelContext?.registerTool){const lifetime=new AbortController();const definitions=[{name:'read_battle_state',title:'读取战场状态',description:'Read the local RTS simulation, individual core energy, power and selected units.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:false},execute:()=>({...world.snapshot(),paused,speed,selection:[...selection]})},{name:'set_battle_paused',title:'暂停或继续战斗',description:'Pause or resume the already started local battle, using the same control as the pause button.',inputSchema:{type:'object',properties:{paused:{type:'boolean'}},required:['paused'],additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:input=>{if(typeof input?.paused!=='boolean')throw new Error('paused must be boolean');if(!started||world.result)throw new Error('No active battle');paused=input.paused;updateUI(true);return{paused};}}];for(const d of definitions){try{Promise.resolve(document.modelContext.registerTool(d,{signal:lifetime.signal})).catch(()=>{});}catch{}}window.addEventListener('pagehide',()=>lifetime.abort(),{once:true});}
 let previous=performance.now();
-function frame(now){const dt=Math.min(.1,(now-previous)/1000);previous=now;if(cameraKeys.size&&!document.querySelector('dialog[open]')){const dx=Number(cameraKeys.has('arrowleft'))-Number(cameraKeys.has('arrowright')),dy=Number(cameraKeys.has('arrowup'))-Number(cameraKeys.has('arrowdown')),length=Math.hypot(dx,dy)||1;renderer.pan(dx/length*520*dt,dy/length*520*dt);}if(started&&!paused&&!world.result){accumulator+=dt*speed;let steps=0;while(accumulator>=1/30&&steps++<16){world.update(1/30);recorder.update(world);accumulator-=1/30;}}persistReport();positionWheel();updateCoreGesture(dt);updateHover();renderer.draw(dt);if(now-lastUI>160){updateUI();lastUI=now;}requestAnimationFrame(frame);}
+function frame(now){const dt=Math.min(.1,(now-previous)/1000);previous=now;if(cameraKeys.size&&!document.querySelector('dialog[open]')){const dx=Number(cameraKeys.has('arrowleft'))-Number(cameraKeys.has('arrowright')),dy=Number(cameraKeys.has('arrowup'))-Number(cameraKeys.has('arrowdown')),length=Math.hypot(dx,dy)||1;renderer.pan(dx/length*520*dt,dy/length*520*dt);}if(started&&!paused&&!world.result){accumulator+=dt*speed;let steps=0;while(accumulator>=1/30&&steps++<16){world.update(1/30);recorder.update(world);accumulator-=1/30;}}persistReport();positionWheel();updateGesture(dt);updateHover();renderer.draw(dt);if(now-lastUI>160){updateUI();lastUI=now;}requestAnimationFrame(frame);}
 $('#energy-rate').value=world.config.rate;updateBalanceNotice();updateUI(true);requestAnimationFrame(frame);

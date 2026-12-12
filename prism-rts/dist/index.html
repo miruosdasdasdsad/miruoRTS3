@@ -21,7 +21,7 @@
         <div class="objective"><span class="objective-marker">◎</span><strong>摧毁敌方建造厂</strong></div>
         <button class="capture-hud" id="capture-hud" data-focus-capture title="定位中心据点（C），保留当前选择" aria-label="定位中心据点" hidden><span class="capture-heading"><strong>◎ 中心据点</strong><span id="capture-status">无人占领</span><b id="capture-timer">03:00</b></span><span class="capture-meter"><i id="capture-progress"></i></span><span class="capture-note" id="capture-note">派兵进入 · 每 3 分钟 +1 核心</span></button>
         <div class="battle-message" id="battle-message" aria-live="polite"></div>
-        <div class="mode-banner" id="mode-banner" hidden><span id="mode-text"></span><button id="cancel-mode">取消 ×</button></div>
+        <div class="mode-banner" id="mode-banner" hidden><span id="mode-text"></span><button id="confirm-build" hidden>确认放置</button><button id="cancel-mode">取消 ×</button></div>
         <div class="core-drag-status" id="core-drag-status" role="status" aria-live="polite" hidden></div>
         <div class="start-card" id="start-card">
           <span class="start-symbol">◇</span><h1>棱镜指挥</h1><p>摧毁中立设施。争夺中心据点。壮大核心经济。</p>
@@ -33,18 +33,38 @@
         <div class="result-card" id="result-card" hidden></div>
         <div class="core-strip" id="cores" role="group" aria-label="各核心工作状态与余额"></div>
         <div class="command-wheel" id="command-wheel" role="group" aria-label="建筑选择轮盘" hidden><div id="wheel-items"></div><div class="wheel-hub" id="wheel-hub"><strong id="wheel-name"></strong><span id="wheel-energy"></span><small id="wheel-state"></small></div><span class="wheel-hint" id="wheel-hint"></span></div>
-        <div class="minimap-box"><canvas id="minimap" aria-label="点击小地图移动视角"></canvas><div class="map-legend"><span><i class="friendly"></i>我方</span><span><i class="hostile"></i>敌方</span><span><i class="neutral"></i>中立</span></div></div>
+        <div class="field-dock">
+        <div class="minimap-box"><canvas id="minimap" aria-label="点按或拖动小地图移动视角"></canvas><div class="map-legend"><span><i class="friendly"></i>我方</span><span><i class="hostile"></i>敌方</span><span><i class="neutral"></i>中立</span></div></div>
         <div class="view-controls"><button id="orientation-btn" title="全屏横屏（锁定方向）" aria-label="全屏横屏并锁定方向" aria-pressed="false">⛶</button><button id="home-btn" title="返回基地（H）" aria-label="返回基地">⌂</button><button id="overview-btn" title="缩放以查看完整战场，保留选择" aria-label="查看全图，保留当前选择">全图</button><button id="zoom-out" aria-label="缩小">−</button><span id="zoom-label">70%</span><button id="zoom-in" aria-label="放大">+</button></div>
-        <div class="command-bar"><button id="select-army"><span>⬡</span> 全选部队</button><button id="attack-btn"><span>⌖</span> 攻击移动</button><button id="stop-btn"><span>□</span> 停止</button><button id="select-type" hidden>选择同类</button><button id="waypoints-btn" hidden>连续指令</button><button id="deselect-btn"><span>×</span> 取消选择</button></div>
-        <div class="battle-footer"><span><i></i> 本地战役 <span class="slash">/</span> <span id="ai-label">标准 AI</span> · <span id="fog-status">迷雾开启</span></span><span class="desktop-hint">左键下令 · 长按轮盘 · 右键取消 / 右拖平移</span><span class="mobile-hint">长按轮盘 · 越圈调核 · 拖动平移 · 双指缩放</span></div>
+        <div class="selection-tools" role="group" aria-label="触屏选兵">
+          <button id="box-btn" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><path d="m12 8 4 7H8Z"/></svg>框选</button>
+          <button id="add-btn" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 10H3Zm-6 14h8m7-4v8m-4-4h8"/></svg>增选</button>
+          <button id="focus-btn" aria-label="定位所选部队" disabled><b id="unit-count">0</b>定位</button>
+        </div>
+        <div class="command-bar" role="group" aria-label="部队指令">
+          <button id="select-army" aria-label="全选部队"><span>⬡</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 4 7H8Zm-6 10 4 7H2Zm12 0 4 7h-8Z"/></svg><i>全选部队</i><b>全选</b></button>
+          <button id="attack-btn" aria-label="攻击移动"><span>⌖</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></svg><i>攻击移动</i><b>攻移</b></button>
+          <button id="stop-btn" aria-label="停止"><span>□</span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>停止</button>
+          <button id="select-type" aria-label="选择同类" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 8 14H4Zm0 6 3 5H9Z"/></svg><i>选择同类</i><b>同类</b></button>
+          <button id="waypoints-btn" aria-label="连续指令" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h8a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h8"/></svg><i>连续指令</i><b>追加</b></button>
+          <button id="deselect-btn" aria-label="取消选择"><span>×</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5"/></svg><i>取消选择</i><b>取消</b></button>
+        </div>
+        </div>
+        <div class="battle-footer"><span><i></i> 本地战役 <span class="slash">/</span> <span id="ai-label">标准 AI</span> · <span id="fog-status">迷雾开启</span></span><span class="desktop-hint">左键下令 · 长按轮盘 · 右键取消 / 右拖平移</span><span class="mobile-hint">长按地面框选 · 双击选同类 · 双指缩放</span></div>
       </section>
     </main>
   </div>
   <dialog id="help-dialog"><div class="dialog-head"><div><span class="eyebrow">FIELD MANUAL</span><h2>指挥官操作手册</h2></div><button data-close="help-dialog" class="icon-button" aria-label="关闭">×</button></div><div class="manual-content">
     <p class="manual-config-note">本手册中的数值为默认平衡基准。保存自定义配置后，新局会按该配置运行；当前实际数值以本局轮盘、帮助参数表和数值实验室为准。</p>
+    <h3>手机触控</h3>
+    <p><b>选兵</b>　轻点己方单位选中，双击同一单位选中画面内同类。按住空地或己方部队约 0.32 秒，出现选框提示后拖动，松手选中框内己方部队。也可以先点“框选”，下一次直接拖框。空框保留原选择。“增选”可连续点兵加入或移除，拖框只加入，完成后再点一次退出。“定位”显示已选数量，点击将视角移到所选部队。</p>
+    <p><b>下令</b>　选兵后点地面移动，点敌人集火。“攻移”点地面后自动退出。“追加”可依次安排路线，再点一次结束。取消选择会保留已下达的指令，“停止”才会清空路线。</p>
+    <p><b>移镜头</b>　单指滑动平移，双指捏合缩放并平移，抬起一指后可继续拖动。点按或拖动小地图快速定位。拖框、调核或微调建筑时靠近战场边缘会自动移镜头。</p>
+    <p><b>建造与调核</b>　轻点或长按建筑打开轮盘。建筑就绪后再点图标，点地面预览，拖动轮廓微调，点“确认放置”才会落地。点别处重选位置，取消后保留就绪建筑。长按建筑越过外圈拉核，游离核心可直接拖动。也可点击左上核心，再点己方建筑装入。双指可中断拉核和框选。</p>
+    <p>点击战场右下角视图控制里的 <b>⛶</b> 进入全屏并调用屏幕方向锁定把画面锁成横屏，再点一次退出；进入全屏后浏览器会自动忽略系统旋转，退出全屏时解除锁定。若浏览器不支持屏幕方向锁定（例如 iPhone Safari），按钮仍会进入全屏，此时请关闭系统“自动旋转”再横握手机。</p>
     <h3>从 3 个独立核心开始，争夺更多核心</h3><p>开局每个核心有 <b>180</b> 能量；之后通过探索和占领获得的新核心从 <b>0</b> 能量开始。每个己方核心每秒固定增加 <b>6</b> 点整数能量，无储量上限，无论游离、移动或装入建筑都会产能。能量始终保留在核心身上，转移时一起带走；未认领的中立核心暂不产能。</p>
     <div class="manual-flow"><span>◇ 核心产能</span><b>›</b><span>▣ 装入建筑</span><b>›</b><span>⬡ 建造 / 生产</span></div>
-    <p>开局有 1 座建造厂和 3 个核心，其中 01 已装入建造厂。点击地图上的建造厂打开选择轮盘，选择建筑图标开始生产；完成后显示“就绪”，再次左键点击图标，在基地附近点空地放置，建筑立即运行。费用在生产开始时从建造厂核心一次扣除，能量不足先等待；建造过程中拔核或换核会取消未完成任务、全额退回原付款核心并清零进度，重新接入后需重新选择建造。就绪建筑保留等待放置，放置不重复扣费，也无需核心继续接入。</p>
+    <p>开局有 1 座建造厂和 3 个核心，其中 01 已装入建造厂。点击地图上的建造厂打开选择轮盘，选择建筑图标开始生产；完成后显示“就绪”，再次点击图标，在基地附近选空地放置，触屏需确认，建筑立即运行。费用在生产开始时从建造厂核心一次扣除，能量不足先等待；建造过程中拔核或换核会取消未完成任务、全额退回原付款核心并清零进度，重新接入后需重新选择建造。就绪建筑保留等待放置，放置不重复扣费，也无需核心继续接入。</p>
     <p>兵营生产步兵，工厂生产战车。选定一种兵种后持续生产，<b>没有等待队列</b>；每一轮开始只扣本建筑核心能量。改选兵种立即取消当前未完成单位并全额退款，再从头生产新兵种；重复选同一兵种不影响进度。拔出核心就停产，未完成单位退款并清零，接回后按原兵种重新计时。缺能量、缺电或达到 60 单位上限时等待条件恢复。</p>
     <p>建造厂提供 12 电力；每座电场持续提供 36 电力，不消耗能量，<b>电场没有核心插槽，无法装载核心</b>。兵营耗电 8、战车工厂 14、防御塔 10；科技建筑耗电见建造图标。电力不足时，所有耗电建筑暂停。防御塔无需核心、不消耗能量值。</p>
     <h3>科技建筑：解锁兵种，研发全军强化</h3><p>在建造厂轮盘中选择并放置科技建筑，立即永久解锁对应兵种，不需要核心；兵种仍在兵营或战车工厂生产。<b>战术学院</b>解锁狙击手和火箭兵；<b>装甲研究所</b>解锁重装战车和攻城火炮；<b>动力研究所</b>解锁侦察车和突击步兵。建筑被毁不会失去已经解锁的兵种。</p>
@@ -60,8 +80,6 @@
     <p>轮盘显示生产选项的名称、能量（◇）、时长（⏱）与电力（ϟ），不提供队列、详情展开卡或生产暂停按钮。停产直接拔出核心。左上角常驻每个核心的状态符号与余额数字；选中核心或建筑时，地图对应对象旁也显示余额。地图常驻生产兵种符号与进度环，停工显示 ◇×（缺核心）、◇!（缺能量）、ϟ×（停电）、⬡×（部队满额），恢复后消失。核心状态 ▶ 工作、○ 待命、→ 移动、◇ 游离、✓ 已就绪 / 已研发、Ⅱ 对局暂停。受损或选中时显示血条和当前 / 最大生命。科技状态只在对应建筑和轮盘显示；重要事件短暂提示，没有历史日志入口。底部部队指令条在选中部队时提供“选择同类”和“连续指令”。</p>
     <h3>轮盘长按与核心调度</h3><p>长按己方已完成建筑约 <b>0.38 秒</b>打开轮盘。手指留在轮盘内滑到选项，松手选择生产；中心松手不生产，也不拔核。<b>越过轮盘外缘后改为拖走建筑内核心</b>，没有接入核心的建筑不能拉核。进入拉核后，本次手势不会再误选生产。松到有插槽的己方建筑可接入或换核，松到可通行空地可移动；只做预览，<b>有效目标松手后才卸载和出发</b>。无效落点、右键、Esc、双指、指针中断或拉核时改变屏幕大小均取消。地面核心仍可直接拖动，拖到战场边缘自动平移。换核时两个核心同时出发，到达后接入，未完成的出兵、建造和研发均退回原付款核心并清零进度。点击左上核心符号条目也可定位选中，再点地图建筑调度。</p>
     <p>核心具有能量光晕和移动尾迹；接入建筑显示相同能量色的插槽与结构光纹，工作时流动，待机时缓慢呼吸，停电时减弱。移走核心后接入光渐隐，电场与防御塔无需核心。</p>
-    <h3>手机触控</h3><p>单指拖动平移，双指缩放；长按建筑打开轮盘，圈内选择生产，越过外圈拉走核心，地面核心可直接拖动。点击左上核心符号，再点击己方建筑也能装载或换核。点击底部“全选部队”，再点地面或敌人下令；点击上方中心据点倒计时可直接定位，随后点击圆环派兵占领。未选部队时，点击中立建筑、核心或据点可查看详细规则。使用“取消选择”取消，或使用模式横条退出模式。建筑先点击生产，就绪后再次点击放置。没有固定侧栏或底部指挥面板，横屏更便于指挥。</p>
-    <p>点击战场右下角视图控制里的 <b>⛶</b> 进入全屏并调用屏幕方向锁定把画面锁成横屏，再点一次退出；进入全屏后浏览器会自动忽略系统旋转，退出全屏时解除锁定。若浏览器不支持屏幕方向锁定（例如 iPhone Safari），按钮仍会进入全屏，此时请关闭系统“自动旋转”再横握手机。</p>
     <h3>战争迷雾与侦察</h3><p>未探索区域遮黑；探索后离开视野会变成灰雾，保留已知地形。己方建筑、部队和游离核心提供圆形视野，侦察车视野最广；核心装入建筑后共用建筑视野。敌军和地面核心只有在当前视野内才显示、可点选和锁定攻击，小地图遵守相同规则。敌人脱离视野后，部队只向最后收到的地点前进，不会追踪迷雾中的位置。已发现建筑在灰雾中留下“上次发现”轮廓，再次侦察后更新。</p>
     <p>中央据点位置始终标记，视野外隐藏归属和倒计时。可以直接向黑雾或灰雾下达移动、攻击移动与集结指令，派侦察车提前探路，或让前排部队为远程火炮提供视野。湖泊与岩壁沿用原有通行规则，本版圆形视野不受地形遮挡。右上角调试面板可关闭战争迷雾观察全图；重新开始会恢复默认迷雾，关闭不会自动把全图记为已探索。</p>
     <h3>战斗与调试</h3><p>AI 与玩家采用相同资源、造价、核心和视野规则；难度仅影响进攻节奏。核心不会被武器摧毁，建筑被毁时核心会弹出；任一方建造厂被摧毁即判定胜负。右上角调试面板可暂停 AI、加速、补充指定核心能量、生成测试部队和导出状态。</p>
