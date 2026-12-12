@@ -10,7 +10,6 @@ import { DEFAULT_BALANCE } from './balance.js';
 import { BALANCE_KEY, MAP_KEY, readSavedBalance, readSavedMap, saveReport, downloadJSON } from './lab-storage.js';
 const $ = selector => document.querySelector(selector);
 window.name='prism-battle';
-const icons = { hq:'▣', power:'ϟ', barracks:'▤', factory:'⬡', tower:'⌖', academy:'⌘', arsenal:'⬟', mobility:'»', infantry:'♟', tank:'⬢', sniper:'⊕', rocketeer:'↟', striker:'»', heavyTank:'⬣', artillery:'⌖', scout:'◇', core:'◈', cache:'▧', relay:'◎' };
 const fmt = s => `${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}`;
 let activeSavedBalance=readSavedBalance();
 let activeSavedMap=readSavedMap();
@@ -93,19 +92,36 @@ function selectionUI(){const troops=selected().some(e=>e.team===0&&e.kind==='uni
 
 function wheelItems(b){
   const items=[];
-  if(b.type==='hq')for(const type of ['power','barracks','factory','tower',...technologyTypes]){const d=BUILDINGS[type],job=b.buildJob?.type===type?b.buildJob:null;items.push({kind:'build',type,label:d.name,icon:icons[type],note:`◇${d.cost} ⏱${d.time} ϟ${d.power<0?'+'+-d.power:'−'+d.power}${job?.remaining===0?' ✓':''}`,active:!!job,disabled:!!b.buildJob&&!job});}
+  if(b.type==='hq')for(const type of ['power','barracks','factory','tower',...technologyTypes]){const d=BUILDINGS[type],job=b.buildJob?.type===type?b.buildJob:null;items.push({kind:'build',type,label:d.name,note:`◇${d.cost} ⏱${d.time} ϟ${d.power<0?'+'+-d.power:'−'+d.power}${job?.remaining===0?' ✓':''}`,active:!!job,disabled:!!b.buildJob&&!job});}
   if(['barracks','factory'].includes(b.type)){
-    for(const type of productionUnits(b.type)){const d=UNITS[type],unlocked=world.unitUnlocked(0,type);items.push({kind:'produce',type,label:d.name,icon:icons[type],note:`◇${d.cost} ⏱${d.time}${unlocked?'':' ▣×'}`,active:b.productionType===type,disabled:!unlocked});}
-    items.push({kind:'rally',label:'集结点',icon:'⚑',note:'⌖'});
+    for(const type of productionUnits(b.type)){const d=UNITS[type],unlocked=world.unitUnlocked(0,type);items.push({kind:'produce',type,label:d.name,note:`◇${d.cost} ⏱${d.time}${unlocked?'':' ▣×'}`,active:b.productionType===type,disabled:!unlocked});}
+    items.push({kind:'rally',label:'集结点',note:'⌖'});
   }
   const d=BUILDINGS[b.type];
-  if(d.technology){const state=researchState(b);items.push({kind:'research',label:d.technology.name,icon:icons[b.type],note:state.complete?'✓':`◇${d.technology.cost} ⏱${d.technology.time}`,active:!!b.researchJob,disabled:state.complete||!!state.blocked});}
+  if(d.technology){const state=researchState(b);items.push({kind:'research',label:d.technology.name,type:b.type,note:state.complete?'✓':`◇${d.technology.cost} ⏱${d.technology.time}`,active:!!b.researchJob,disabled:state.complete||!!state.blocked});}
   return items;
 }
 function wheelUI(){
   if(!wheel)return;const b=world.byId(wheel.id);if(!started||world.result||!b||b.team!==0||!world.canSee(0,b)){closeWheel();return;}
   positionWheel();if(!wheel)return;const el=$('#command-wheel'),g=wheel.geometry,core=world.byId(b.core);el.hidden=false;el.classList.toggle('holding',wheel.held);
-  if(!wheel.held||!wheel.items.length){const items=wheelItems(b),key=JSON.stringify(items);if(key!==wheel.key){wheel.items=items;wheel.key=key;$('#wheel-items').innerHTML=items.map((item,index)=>{const p=wheelItemPoint({x:g.radius,y:g.radius,radius:g.radius},index,items.length);return `<button class="wheel-item ${item.active?'active':''}" data-wheel-index="${index}" ${item.disabled?'disabled':''} style="left:${p.x}px;top:${p.y}px" aria-label="${item.label}：${item.note}"><span>${item.icon}</span><strong>${item.label}</strong><small>${item.note}</small></button>`;}).join('');}}
+  if(!wheel.held||!wheel.items.length){
+    const items=wheelItems(b),key=JSON.stringify(items)
+    if(key!==wheel.key){
+      wheel.items=items
+      wheel.key=key
+      $('#wheel-items').innerHTML=items.map((item,index)=>{
+        const icon=item.kind==='rally'?'<span>⚑</span>':`<canvas data-type="${item.type}" width="64" height="44" aria-hidden="true"></canvas>`
+        return `<button class="wheel-item ${item.active?'active':''}" data-wheel-index="${index}" ${item.disabled?'disabled':''} aria-label="${item.label}：${item.note}">${icon}<strong>${item.label}</strong><small>${item.note}</small></button>`
+      }).join('')
+      for(const icon of el.querySelectorAll('canvas')){
+        const c=icon.getContext('2d'),type=icon.dataset.type
+        c.setTransform(2,0,0,2,32,22)
+        c.lineCap=c.lineJoin='round'
+        if(UNITS[type])renderer.unitGlyph(type,8.5,UNITS[type].color,undefined,0,c)
+        else renderer.glyph(type,10,BUILDINGS[type].color,0,0,c)
+      }
+    }
+  }
   // Reposition buttons after resizing without replacing a pressed element.
   for(const button of el.querySelectorAll('[data-wheel-index]')){const p=wheelItemPoint({x:g.radius,y:g.radius,radius:g.radius},Number(button.dataset.wheelIndex),wheel.items.length);button.style.left=p.x+'px';button.style.top=p.y+'px';}
   $('#wheel-name').textContent=BUILDINGS[b.type].name;$('#wheel-energy').textContent=core?`◇${core.energy}`:BUILDINGS[b.type].acceptsCore?'◇×':b.type==='power'?`ϟ+${-BUILDINGS[b.type].power}`:'⌖';

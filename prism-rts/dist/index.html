@@ -10,7 +10,7 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <a class="brand" href="./" aria-label="棱镜指挥首页"><span class="brand-mark">◇</span><span><strong>PRISM</strong><small>棱镜指挥</small></span></a>
+      <a class="brand" href="./" aria-label="棱镜指挥首页"><svg class="brand-mark" viewBox="0 0 30 36" aria-hidden="true"><path fill="#bcfff0" d="M14 0L0 15l14 8z"/><path fill="#5acab4" d="M16 0l14 15-14 8z"/><path fill="#76dec1" d="M0 17l14 8v11z"/><path fill="#a89bea" d="M30 17l-14 8v11z"/></svg><span><strong>PRISM</strong><small>棱镜指挥</small></span></a>
       <div class="top-resources"><div class="resource"><span class="symbol mint">◇</span><span><small>独立核心</small><b id="core-count">3 <em>CORES</em></b></span></div><div class="resource"><span class="symbol yellow">ϟ</span><span><small>电网负载</small><b id="power-stat">0 <em>/ 12</em></b></span></div><div class="resource army-resource"><span class="symbol lilac">⬡</span><span><small>作战部队</small><b id="army-stat">0 <em>/ 60</em></b></span></div></div>
       <div class="top-actions"><span class="clock" id="clock">00:00</span><button class="icon-button" id="pause-btn" title="暂停 / 继续（空格）" aria-label="暂停">Ⅱ</button><button class="icon-button" id="help-btn" title="操作说明" aria-label="操作说明">?</button><a class="lab-link" href="lab.html" target="prism-lab" id="open-lab" title="配置数值、查看真实对局图表">◫ 数值实验室</a><button class="debug-button" id="debug-btn"><span>⌘</span> 调试</button></div>
     </header>
@@ -24,11 +24,67 @@
         <div class="mode-banner" id="mode-banner" hidden><span id="mode-text"></span><button id="cancel-mode">取消 ×</button></div>
         <div class="core-drag-status" id="core-drag-status" role="status" aria-live="polite" hidden></div>
         <div class="start-card" id="start-card">
-          <span class="start-symbol">◇</span><h1>棱镜指挥</h1><p>摧毁中立设施。争夺中心据点。壮大核心经济。</p>
-          <div class="start-bottom"><label for="difficulty">AI 难度<select id="difficulty"><option value="easy">休闲 · 适合初次游玩</option><option value="normal" selected>标准 · 120 秒后开始进攻</option><option value="hard">进阶 · 更积极的进攻</option></select></label><button class="primary" id="start-btn">开始作战 <span>▷</span></button></div>
-          <small class="start-note">战争迷雾已启用 · 派兵探索与占领，获得更多核心</small>
-          <small class="start-note" id="balance-status">基准配置已应用</small>
-          <small class="start-note" id="map-status">地图：棱镜战场</small>
+          <svg class="start-art" viewBox="0 0 400 424" aria-hidden="true" fill="none">
+            <path fill="#112731" d="M-600-80H1000V504H-600z"/>
+            <path fill="#162f3e" d="M-240 0H0v230l-130 100zM400 382V256l210-138 66 181zM400 0h120L400 74z"/>
+            <path fill="#132331" d="M-400 424V105L0 234v190zM400 0l230 70-230 118z"/>
+            <path fill="#1b3842" d="M-277 424L0 277v43zM400 356l175-72 85 140H400z"/>
+            <path fill="#162f3e" d="M0 0h308L58 135 0 230zM400 382l-163-3 163-123z"/>
+            <path fill="#132331" d="M0 0v138l140-36zM0 234l145 99 194 91H0zM400 0v188l-87-75z"/>
+            <path fill="#1b3842" d="M0 320l108-78L0 277zM315 74L370 0h30zM270 424h130v-68z"/>
+            <g transform="translate(200 211)">
+              <g stroke="#47717e" opacity=".58">
+                <path d="M-200 0h400M0-211v424M-200-200l400 400M-200 200l400-400" stroke-dasharray="3 6"/>
+                <circle r="166" stroke-dasharray="1 7" stroke-width="5"/>
+                <circle r="146"/><circle r="121" stroke-dasharray="4 6"/>
+                <path d="M-189-44v-134h131m116 0h131v134m0 88v134H58m-116 0h-131V44" opacity=".38"/>
+              </g>
+              <g stroke="#7cdbce">
+                <circle r="151" pathLength="100" stroke-dasharray="8 17" stroke-dashoffset="4" opacity=".65" stroke-width="2"/>
+                <path d="M0-194v32m0 324v32M-184 0h22m324 0h22" stroke-width="2"/>
+                <path d="M-115 115L115-115M-115-115l230 230" opacity=".38"/>
+              </g>
+              <path fill="#0e1f2e" d="M0-139l95 126L0 148-93-7z"/>
+              <g class="prism">
+                <path fill="#3ea8a1" d="M-3-128L-86-12l83 49z"/>
+                <path fill="#c6ffed" d="M-3-128l-22 97-61 19z"/>
+                <path fill="#80efd1" d="M-86-12l61-19 22 68z"/>
+                <path fill="#e9fff7" d="M-3-128v165L-25-31z"/>
+                <path fill="#399294" d="M3-128L86-12 3 37z"/>
+                <path fill="#6ed7c9" d="M3-128l26 95 57 21z"/>
+                <path fill="#24556d" d="M3 37l26-70 57 21z"/>
+                <path fill="#277577" d="M-86-5l83 49v91z"/>
+                <path fill="#57c0ae" d="M-86-5l42 61 41-12z"/>
+                <path fill="#679dc8" d="M3 44l83-49L3 135z"/>
+                <path fill="#9fbff2" d="M3 44l83-49-45 65z"/>
+                <path fill="#5d70a2" d="M3 135l38-75L86-5z"/>
+                <path stroke="#cdfff5" stroke-width="1.5" d="M-3-128L-86-12l83 49m6 0l83-49L3-128"/>
+                <path fill="#102e3e" d="M0-25L26 7 0 40-26 7z"/>
+                <path fill="#f0fff6" d="M0-15L17 7 0 29-17 7z"/>
+                <path fill="#71e6d0" d="M0 29V-15L17 7z"/>
+              </g>
+              <g fill="#83edcd">
+                <path d="M-100-59l-11 33 26-44zM-72 75l16 37-2-19zM55-137l-8 29 17 17zM91 20l-16 37 30-44z"/>
+                <path d="M-133-82l-6 9 10 3zM136 69l-8-6-3 9zM29 132l14-12-14 3z"/>
+              </g>
+              <g transform="translate(-119 52) rotate(-28)">
+                <path fill="#8d86d9" d="M0-39L20-3 0 42-20-3z"/><path fill="#e2d6ff" d="M0-39V8L-20-3z"/><path fill="#514c87" d="M0 8L20-3 0 42z"/>
+              </g>
+              <g transform="translate(112 -69) rotate(25)">
+                <path fill="#f1c66d" d="M0-33L17-2 0 36-17-2z"/><path fill="#fff3ca" d="M0-33V8L-17-2z"/><path fill="#ac7142" d="M0 8L17-2 0 36z"/>
+              </g>
+              <path stroke="#acc3d3" d="M-112-103l12-1 1 10-10 1zM88 123l8-8 8 8-8 8zM-154 17l-6 6 6 6 6-6z"/>
+            </g>
+          </svg>
+          <div class="briefing">
+            <span class="start-symbol">PRISM COMMAND</span>
+            <h1>棱镜指挥</h1>
+            <p>调度能量核心，争夺中心据点。<br>摧毁敌方建造厂，赢得胜利。</p>
+            <div class="start-bottom"><label for="difficulty">AI 难度<select id="difficulty"><option value="easy">休闲 · 适合初次游玩</option><option value="normal" selected>标准 · 120 秒后开始进攻</option><option value="hard">进阶 · 更积极的进攻</option></select></label><button class="primary" id="start-btn">开始作战 <span aria-hidden="true">→</span></button></div>
+            <small class="start-note">战争迷雾已启用 · 派兵探索与占领，获得更多核心</small>
+            <small class="start-note" id="balance-status">基准配置已应用</small>
+            <small class="start-note" id="map-status">地图：棱镜战场</small>
+          </div>
         </div>
         <div class="result-card" id="result-card" hidden></div>
         <div class="core-strip" id="cores" role="group" aria-label="各核心工作状态与余额"></div>

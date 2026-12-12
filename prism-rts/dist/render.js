@@ -1,9 +1,9 @@
 import { MAP, BUILDINGS, UNITS, clamp } from './engine.js';
 import { buildingWorkState } from './production.js';
-import { polygonBounds } from './terrain.js';
+import { BOUNDS, polygonBounds } from './terrain.js';
 
 const TAU = Math.PI * 2;
-const COLORS = { ground: '#141a20', outside: '#10151b', grid: '#323b43', text: '#b9c4cd', muted: '#687680', ally: '#88e6c5', enemy: '#f48291', neutral: BUILDINGS.cache?.color || '#e9c779', ...Object.fromEntries(Object.entries(BUILDINGS).map(([type, d]) => [type, d.color])) };
+const COLORS = { ground: '#142533', outside: '#0b131e', text: '#b9c4cd', muted: '#687680', ally: '#88e6c5', enemy: '#f48291', neutral: BUILDINGS.cache?.color || '#e9c779', ...Object.fromEntries(Object.entries(BUILDINGS).map(([type, d]) => [type, d.color])) };
 const CORE_COLORS = ['#88e6c5', '#aa9ae5', '#e9c779'];
 const teamColor = team => team === 0 ? COLORS.ally : team === 1 ? COLORS.enemy : COLORS.neutral;
 const coreColor = e => e.team === -1 ? COLORS.neutral : e.team === 1 ? COLORS.enemy : CORE_COLORS[((e.serial || 1) - 1) % CORE_COLORS.length];
@@ -12,6 +12,13 @@ const easeOut = t => 1 - (1 - clamp(t, 0, 1)) ** 3;
 const easeBack = t => { t = clamp(t, 0, 1) - 1; return 1 + 2.3 * t ** 3 + 1.3 * t ** 2; };
 const angleLerp = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 const alpha = (hex, opacity) => hex + Math.round(clamp(opacity, 0, 1) * 255).toString(16).padStart(2, '0');
+
+// Visit nearby slots first. Reuse the search order for every visible health readout.
+const healthSlots = []
+for (let row = -16; row <= 16; row++) for (let col = -6; col <= 6; col++) {
+  healthSlots.push({ col, row, cost: row ** 2 + col ** 2 * 2.25 })
+}
+healthSlots.sort((a, b) => a.cost - b.cost)
 
 // True orthographic top-down projection: X and Y use exactly the same scale.
 export function projectPoint(camera, width, height, x, y) {
@@ -45,6 +52,88 @@ function glow(c, x, y, radius, color, strength = .3) {
   gradient.addColorStop(.38, alpha(color, strength * .48));
   gradient.addColorStop(1, alpha(color, 0));
   c.beginPath(); c.arc(x, y, radius, 0, TAU); c.fillStyle = gradient; c.fill();
+}
+
+// Fixed world-space facets keep the floor still under camera movement and zoom.
+function makeFloor() {
+  const faces = ['#142533', '#172a38', '#172938', '#152734', '#192c3a'].map(color => ({ color, path: new Path2D() }))
+  const vertex = (i, j) => [i * 320 + 94 * Math.sin(7 * i + 3 * j), j * 280 + 78 * Math.cos(5 * i + 8 * j)]
+  function face(index, a, b, d) {
+    const { path } = faces[index % faces.length]
+    path.moveTo(...a); path.lineTo(...b); path.lineTo(...d); path.closePath()
+  }
+  for (let i = 0; i * 320 < MAP.w; i++) for (let j = 0; j * 280 < MAP.h; j++) {
+    const a = vertex(i, j), b = vertex(i + 1, j), d = vertex(i, j + 1), e = vertex(i + 1, j + 1)
+    const flip = (i + j) % 2, k = i * 7 + j * 3 + i * j
+    face(k, a, b, flip ? d : e)
+    face(k + 2, d, flip ? b : a, e)
+  }
+  return faces
+}
+
+function drawMapGrid(c, z) {
+  const { left, right, top, bottom } = BOUNDS
+  const step = z < .32 ? 400 : 200
+  c.beginPath()
+  for (let x = step; x < right; x += step) { c.moveTo(x, top); c.lineTo(x, bottom) }
+  for (let y = step; y < bottom; y += step) { c.moveTo(left, y); c.lineTo(right, y) }
+  c.strokeStyle = '#80bad614'; c.lineWidth = 1 / z; c.stroke()
+  c.beginPath()
+  const tick = 3 / z
+  for (let x = step; x < right; x += step) for (let y = step; y < bottom; y += step) {
+    c.moveTo(x - tick, y); c.lineTo(x + tick, y)
+    c.moveTo(x, y - tick); c.lineTo(x, y + tick)
+  }
+  c.strokeStyle = '#8cc4de40'; c.stroke()
+  c.beginPath()
+  for (let n = 200; n < right; n += z < .32 ? 100 : 50) {
+    const length = (n % 200 ? 4 : 10) / z
+    c.moveTo(n, top); c.lineTo(n, top + length)
+    c.moveTo(n, bottom); c.lineTo(n, bottom - length)
+    if (n >= bottom) continue
+    c.moveTo(left, n); c.lineTo(left + length, n)
+    c.moveTo(right, n); c.lineTo(right - length, n)
+  }
+  c.strokeStyle = '#81afc577'; c.stroke()
+}
+
+// Wide strokes are clipped to the real collision polygon, including concave shores.
+function drawTerrain(c, terrain, bounds, z) {
+  const { left, top, right, bottom } = bounds, water = terrain.kind === 'water'
+  const rim = water ? '#519bc1' : '#ac8c80'
+  c.save()
+  polygon(c, terrain.points, water ? '#123750' : '#493d42')
+  c.clip()
+  for (const [width, color] of water ? [[86, '#18445f'], [38, '#1d5570'], [13, '#276781']] : [[44, '#5e4b4b'], [14, '#795d56']]) {
+    c.lineWidth = width; c.strokeStyle = color; c.stroke()
+  }
+  c.lineWidth = 3 / z; c.strokeStyle = rim; c.stroke()
+  if (water) {
+    c.beginPath()
+    for (let y = top + 24, row = 0; y < bottom; y += 46, row++) {
+      for (let x = left + row % 3 * 41; x < right; x += 126) {
+        c.moveTo(x, y); c.lineTo(x + 12, y - 4); c.lineTo(x + 26, y); c.lineTo(x + 38, y - 4)
+        if (z > .4) { c.moveTo(x + 43, y + 9); c.lineTo(x + 58, y + 9) }
+      }
+    }
+    c.strokeStyle = '#74cde45e'; c.lineWidth = 1 / z; c.stroke()
+  } else {
+    c.beginPath()
+    for (let x = left - (bottom - top); x < right; x += 24) { c.moveTo(x, bottom); c.lineTo(x + bottom - top, top) }
+    c.strokeStyle = '#eeb49144'; c.lineWidth = 2 / z; c.stroke()
+  }
+  c.restore()
+}
+
+function drawRock(c, { x, y, r }, z) {
+  c.save(); c.translate(x, y)
+  circle(c, 0, 0, r, '#273746', '#697d8f', 1.3 / z)
+  c.scale(r, r); c.rotate((x + y) * .037)
+  polygon(c, [[-.86, -.08], [-.38, -.72], [.36, -.78], [.83, -.15], [.48, .66], [-.25, .81], [-.74, .46]], '#425262')
+  polygon(c, [[-.86, -.08], [-.38, -.72], [.36, -.78], [.07, -.23]], '#607181')
+  polygon(c, [[.07, -.23], [.83, -.15], [.48, .66], [-.25, .81]], '#344353')
+  polygon(c, [[.07, -.23], [-.25, .81], [-.74, .46]], '#4d5f6c')
+  c.restore()
 }
 
 export class Renderer {
@@ -140,7 +229,7 @@ export class Renderer {
       this.seenEffects.add(effect);
       if ((effect.type === 'order' || effect.type === 'blocked-order') && effect.team === 1) continue;
       if (effect.type === 'burst' && w.visibleAt && !w.visibleAt(0, effect.x, effect.y)) continue;
-      if (effect.type === 'order') this.emit({ type: 'order', x: effect.x, y: effect.y, radius: 32, color: effect.attack ? COLORS.enemy : COLORS.ally, duration: .7 });
+      if (effect.type === 'order') this.emit({ type: 'order', x: effect.x, y: effect.y, attack: effect.attack, color: effect.attack ? COLORS.enemy : COLORS.ally, duration: .7 })
       else if (effect.type === 'blocked-order') this.emit({ type: 'blocked-order', x: effect.x, y: effect.y, color: COLORS.enemy, duration: .6 });
       else if (effect.type === 'burst') {
         this.emit({ type: 'ring', x: effect.x, y: effect.y, radius: effect.big ? 120 : 48, color: effect.color, duration: effect.big ? .85 : .5 });
@@ -153,53 +242,82 @@ export class Renderer {
   label(text, x, y, color = COLORS.text, size = 11) {
     const c = this.ctx; c.font = `500 ${size}px 'Segoe UI','Microsoft YaHei',sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
     const width = c.measureText(text).width;
+    if (y >= -10 && y <= this.height + 10) this.labelSpace(x, y, width + 12, 18, true)
     rounded(c, x - width / 2 - 6, y - 9, width + 12, 18, 4, '#141a20e8'); c.fillStyle = color; c.fillText(text, x, y);
   }
-  healthLabel(text, x, y, color, size = 10) {
-    const boxes = this.healthLabels ||= [], width = text.length * size * .64 + 12;
-    let point = { x, y };
-    search: for (let row = 0; row < 16; row++) for (const offset of [0, -1, 1, -2, 2]) {
-      const candidate = { x: clamp(x + offset * (width + 4), width / 2 + 7, this.width - width / 2 - 7), y: clamp(y - row * 21, 13, this.height - 13) };
-      if (!boxes.some(b => Math.abs(b.x - candidate.x) < (b.width + width) / 2 + 3 && Math.abs(b.y - candidate.y) < 20)) { point = candidate; break search; }
+  // Index occupied horizontal spans by row. Only visible symbols reserve space.
+  labelSpace(x, y, width, height, reserve) {
+    const rows = this.labelRows ??= []
+    const left = x - width / 2, right = x + width / 2
+    const first = Math.floor((y - height / 2) / 4), last = Math.floor((y + height / 2) / 4)
+    for (let row = first; row <= last; row++) {
+      const spans = rows[row]
+      if (reserve) (rows[row] ??= []).push(left, right)
+      else if (spans) for (let i = 0; i < spans.length; i += 2) {
+        if (spans[i] < right && spans[i + 1] > left) return false
+      }
     }
-    boxes.push({ ...point, width });
-    if (Math.hypot(point.x - x, point.y - y) > 5) segment(this.ctx, x, y + 9, point.x, point.y + 8, alpha(color, .35));
-    this.label(text, point.x, point.y, color, size);
+    return true
+  }
+  drawHealth(e, p, radius, barWidth, color) {
+    const c = this.ctx, top = p.y - radius - (e.kind === 'unit' ? 7 : 13)
+    if (p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height) return
+    const hp = clamp(e.hp / e.maxHp, 0, 1)
+    rounded(c, p.x - barWidth / 2 - 1, top - 1, barWidth + 2, 5, 1, '#07121e')
+    rounded(c, p.x - barWidth / 2, top, barWidth, 3, 1, '#435361')
+    rounded(c, p.x - barWidth / 2, top, barWidth * hp, 3, 1, color)
+    this.labelSpace(p.x, top + 1, barWidth + 2, 4, true)
+    const label = { text: `${Math.ceil(e.hp)}/${e.maxHp}`, x: p.x, top, color }
+    if (this.healthLabels) this.healthLabels.push(label)
+    else this.drawHealthLabels([label])
+  }
+  drawHealthLabels(labels) {
+    if (!labels.length) return
+    const c = this.ctx
+    c.font = 'bold 10px Consolas, monospace'; c.textAlign = 'center'; c.textBaseline = 'middle'
+    for (const label of labels) {
+      const { text, x, top, color } = label, width = Math.ceil(c.measureText(text).width) + 8
+      const center = clamp(x, width / 2 + 2, this.width - width / 2 - 2)
+      const baseline = Math.max(9, top - 11)
+      let px = center, py = baseline
+      for (const { col, row } of healthSlots) {
+        const cx = center + col * (width / 2 + 2), cy = baseline + row * 18
+        if (cx < width / 2 || cx > this.width - width / 2 || cy < 8 || cy > this.height - 8) continue
+        if (!this.labelSpace(cx, cy, width + 2, 14, false)) continue
+        px = cx; py = cy; break
+      }
+      this.labelSpace(px, py, width + 2, 14, true)
+      if (Math.abs(px - x) > 1 || Math.abs(py - top) > 14) {
+        segment(c, x, top, px, py, alpha(color, .4))
+      }
+      label.px = px; label.py = py; label.width = width
+    }
+    for (const { text, px, py, color, width } of labels) {
+      rounded(c, px - width / 2, py - 7, width, 14, 3, '#091520f5')
+      c.fillStyle = color; c.fillText(text, px, py + .5)
+    }
   }
   drawGround() {
-    const c = this.ctx, z = this.camera.z;
-    c.fillStyle = COLORS.outside; c.fillRect(0, 0, this.width, this.height);
-    const a = this.screen(105, 135), b = this.screen(MAP.w - 105, MAP.h - 115);
-    rounded(c, a.x, a.y, b.x - a.x, b.y - a.y, 16 * z, COLORS.ground, '#313a43', 1);
-    const lo = this.world(0, 0), hi = this.world(this.width, this.height), step = 100;
-    c.fillStyle = '#414b554d';
-    for (let x = Math.max(200, Math.ceil(lo.x / step) * step); x < Math.min(MAP.w - 100, hi.x); x += step) {
-      for (let y = Math.max(200, Math.ceil(lo.y / step) * step); y < Math.min(MAP.h - 100, hi.y); y += step) { const p = this.screen(x, y); c.fillRect(p.x, p.y, 1, 1); }
+    const c = this.ctx, z = this.camera.z, w = this.getWorld(), origin = this.screen(0, 0)
+    c.fillStyle = COLORS.outside; c.fillRect(0, 0, this.width, this.height)
+    const { left, top, right, bottom } = BOUNDS
+    c.save(); c.translate(origin.x, origin.y); c.scale(z, z)
+    c.beginPath(); c.rect(left, top, right - left, bottom - top)
+    c.fillStyle = COLORS.ground; c.fill()
+    c.strokeStyle = '#536f82'; c.lineWidth = 2 / z; c.stroke(); c.clip()
+    this.floor ??= makeFloor()
+    for (const { color, path } of this.floor) { c.fillStyle = color; c.fill(path) }
+    drawMapGrid(c, z)
+    for (const rock of w.obstacles) if (this.visible(rock.x, rock.y, rock.r * z + 2)) drawRock(c, rock, z)
+    for (const terrain of w.terrain) {
+      const bounds = polygonBounds(terrain.points), a = this.screen(bounds.left, bounds.top), b = this.screen(bounds.right, bounds.bottom)
+      if (b.x < 0 || b.y < 0 || a.x > this.width || a.y > this.height) continue
+      drawTerrain(c, terrain, bounds, z)
     }
-    const w = this.getWorld();
-    for (const o of w.obstacles) {
-      if (!this.visible(o.x, o.y)) continue; const p = this.screen(o.x, o.y);
-      circle(c, p.x, p.y, o.r * z, '#282d33', '#535b63', 1);
-      const r = Math.min(4, 5 * z); segment(c, p.x - r, p.y - r, p.x + r, p.y + r, '#7c858a80'); segment(c, p.x - r, p.y + r, p.x + r, p.y - r, '#7c858a80');
-    }
-    for (const t of w.terrain) {
-      const bounds = polygonBounds(t.points), a = this.screen(bounds.left, bounds.top), b = this.screen(bounds.right, bounds.bottom);
-      if (b.x < 0 || b.y < 0 || a.x > this.width || a.y > this.height) continue;
-      const water = t.kind === 'water', points = t.points.map(([x, y]) => { const p = this.screen(x, y); return [p.x, p.y]; });
-      polygon(c, points, water ? '#172b36' : '#332e30', water ? '#436477' : '#796a68', 1.3);
-      c.save(); polygon(c, points); c.clip();
-      if (water) {
-        for (let y = a.y + 16 * z, row = 0; y < b.y; y += 30 * z, row++) {
-          for (let x = a.x + (row % 2) * 28 * z; x < b.x; x += 65 * z) {
-            c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + 10 * z, y - 4 * z, x + 20 * z, y); c.quadraticCurveTo(x + 27 * z, y + 3 * z, x + 34 * z, y);
-            c.strokeStyle = '#52768a38'; c.lineWidth = 1; c.stroke();
-          }
-        }
-      } else {
-        for (let x = a.x - (b.y - a.y); x < b.x; x += 22 * z) segment(c, x, b.y, x + b.y - a.y, a.y, '#a38d7b20');
-      }
-      c.restore();
-      if (water && z > .42) { const p = this.screen(t.label.x, t.label.y); this.label(t.name + ' · 不可通行', p.x, p.y, '#799dad', 10); }
+    c.restore()
+    if (z > .42) for (const t of w.terrain) if (t.kind === 'water' && this.visible(t.label.x, t.label.y)) {
+      const p = this.screen(t.label.x, t.label.y)
+      this.label(t.name + ' · 不可通行', p.x, p.y, '#8bc2db', 10)
     }
   }
   ringProgress(x, y, r, fraction, color, width = 2) {
@@ -209,21 +327,31 @@ export class Renderer {
   selectionRing(x, y, r, strength, color) {
     if (strength < .01) return;
     const c = this.ctx; c.save(); c.globalAlpha *= strength;
-    const radius = r + 8 + (1 - strength) * 14;
+    const radius = r + Math.min(8, r * .42 + 1) + (1 - strength) * 12
+    circle(c, x, y, radius, alpha(color, .055), '#0b192691', 2.5)
     circle(c, x, y, radius, null, alpha(color, .52), 1);
     for (let i = 0; i < 4; i++) {
       const a = i * Math.PI / 2 + Math.PI / 4;
-      c.beginPath(); c.arc(x, y, radius + 1, a - .11, a + .11); c.strokeStyle = color; c.lineWidth = 2; c.stroke();
+      c.beginPath(); c.arc(x, y, radius + 1, a - .19, a + .19); c.strokeStyle = color; c.lineWidth = 2; c.stroke();
     }
     c.restore();
   }
-  glyph(type, radius, color, angle = 0, recoil = 0) {
-    const c = this.ctx, r = radius;
+  glyph(type, radius, color, angle = 0, recoil = 0, c = this.ctx) {
+    const r = radius
     c.lineCap = 'round'; c.lineJoin = 'round';
     if (type === 'hq') {
-      rounded(c, -r * .72, -r * .72, r * 1.44, r * 1.44, 5, alpha(color, .09), color, 1.7);
-      const k = r * .15;
-      for (const [x, y] of [[-k * 2.3, -k * 2.3], [k * .3, -k * 2.3], [-k * 2.3, k * .3], [k * .3, k * .3]]) rounded(c, x, y, k * 2, k * 2, 1.5, color);
+      c.save()
+      const plate = [[.06, .29], [.29, .06], [.77, .06], [.77, .48], [.48, .77], [.06, .77]]
+      for (let i = 0; i < 4; i++) {
+        c.rotate(TAU / 4)
+        polygon(c, plate.map(([x, y]) => [x * r, y * r]), alpha(color, .26), color, r > 16 ? 1.6 : 1)
+        if (r > 16) {
+          polygon(c, [[.17*r,.34*r],[.34*r,.17*r],[.59*r,.17*r],[.17*r,.59*r]], alpha(color, .53))
+          segment(c, .34*r, .63*r, .63*r, .34*r, color, 2)
+        }
+      }
+      regular(c, 0, 0, r * .2, 4, color)
+      c.restore()
     } else if (type === 'power') {
       regular(c, 0, 0, r * .85, 6, alpha(color, .09), color, 1.6, 0);
       polygon(c, [[2, -r * .43], [-r * .29, r * .04], [-2, r * .04], [-2, r * .43], [r * .3, -r * .07], [2, -r * .07]], color);
@@ -260,6 +388,33 @@ export class Renderer {
       c.save(); c.rotate(angle); segment(c, -r * .1 - recoil * 3, 0, r * 1.03 - recoil * 3, 0, color, 4); circle(c, 0, 0, r * .33, color); c.restore();
     }
   }
+  drawFoundation(e) {
+    const c = this.ctx, z = this.camera.z, r = e.r * z
+    const hq = e.type === 'hq', color = e.team === 1 ? COLORS.enemy : COLORS[e.type]
+    if (r < 10 || !this.visible(e.x, e.y, hq ? r * 3.4 : r * 1.1)) return
+    const p = this.screen(e.x, e.y)
+    c.save(); c.translate(p.x, p.y)
+    if (hq) {
+      regular(c, 0, 0, r * 2.66, 8, alpha(color, .035), alpha(color, .15), 1, Math.PI / 8)
+      regular(c, 0, 0, r * 2.53, 8, null, alpha(color, .08), 1, Math.PI / 8)
+      for (let i = 0; i < 4; i++) {
+        c.rotate(TAU / 4)
+        for (const side of [-1, 1]) {
+          c.beginPath(); c.moveTo(r * .57 * side, -r * .72); c.lineTo(r * 1.26 * side, -r * 1.41)
+          c.lineTo(r * 1.26 * side, -r * 2.02); c.lineTo(r * 1.83 * side, -r * 2.59)
+          c.strokeStyle = alpha(color, .21); c.lineWidth = 1; c.stroke()
+          regular(c, r * 1.83 * side, -r * 2.59, 2, 4, alpha(color, .52))
+        }
+        segment(c, -r * .48, -r * 2.45, r * .48, -r * 2.45, alpha(color, .38), 2)
+      }
+    }
+    regular(c, 0, 0, r * 1.06, 8, '#0a1825', alpha(color, .34), 1, Math.PI / 8)
+    if (r > 18) for (let i = 0; i < 4; i++) {
+      c.rotate(TAU / 4)
+      segment(c, -.21 * r, -.92 * r, .21 * r, -.92 * r, alpha(color, .7), 2)
+    }
+    c.restore()
+  }
   drawBuilding(e, ghost = false) {
     if (!this.visible(e.x, e.y, 150)) return;
     const c = this.ctx, z = this.camera.z, s = this.states.get(e.id), p = this.screen(e.x, e.y), r = e.r * z;
@@ -279,6 +434,7 @@ export class Renderer {
     c.globalAlpha = ghost ? .6 : underConstruction ? .42 : 1;
     this.glyph(e.type, r, s?.hit > 0 ? '#edf8f3' : color, s?.angle || 0, s?.recoil || 0); c.restore();
     if (ghost) return;
+    this.labelSpace(p.x, p.y, 2 * r, 2 * r, true)
     if (underConstruction) {
       this.ringProgress(p.x, p.y, r + 8, 1 - e.construction / e.buildTime, active ? color : '#e9c779', 2);
       if (active && !this.reducedMotion) {
@@ -318,27 +474,30 @@ export class Renderer {
       circle(c, x, y, 6, COLORS.ground, color, 1);
       segment(c, x - 2.5, y, x - .5, y + 2, color, 1.5); segment(c, x - .5, y + 2, x + 3, y - 2.5, color, 1.5);
     }
-    if (e.type === 'cache') this.label(s?.select > .2 ? '击毁后派兵回收核心' : BUILDINGS[e.type].name, p.x, p.y + r + 17, COLORS.neutral, 11);
-    else if (!underConstruction && (s?.select > .2 || e.type === 'hq')) this.label(BUILDINGS[e.type].name, p.x, p.y + r + 17, e.team === 1 ? '#f1a2ac' : COLORS.text, 11);
+    if (e.type === 'cache') this.label(s?.select > .2 ? '击毁后派兵回收核心' : z < .25 ? '核心仓' : BUILDINGS[e.type].name, p.x, p.y + r + 17, COLORS.neutral, 11)
+    else if (!underConstruction && (s?.select > .2 || e.type === 'hq')) {
+      const labelY = e.type === 'hq' && z < .55 ? p.y - r - (e.hp < e.maxHp || s?.select > .2 ? 45 : 24) : p.y + r + 17
+      this.label(BUILDINGS[e.type].name, p.x, labelY, e.team === 1 ? '#f1a2ac' : COLORS.text, 11)
+    }
     const w = this.getWorld();
     if (e.team === 0 && !underConstruction && w.dockedCore) {
       const state = buildingWorkState(w, e);
       if (['core','energy','power','cap','paused'].includes(state.kind)) this.label(state.symbol, p.x + r + 19, p.y + 23, '#e9c779', 12);
     }
-    if (e.team === 0 && core && (this.selected.has(e.id) || this.selected.has(core.id))) this.label(`◇${core.energy}`, p.x, p.y + r + 36, energyColor, 11);
-    if (e.hp < e.maxHp || s?.select > .2) {
-      const width = Math.max(28, r * 1.05), top = p.y - r - 13;
-      rounded(c, p.x - width / 2, top, width, 2, 1, '#333c44'); rounded(c, p.x - width / 2, top, width * e.hp / e.maxHp, 2, 1, color);
-      this.healthLabel(`${Math.ceil(e.hp)}/${e.maxHp}`, p.x, top - 11, color, 10);
+    if (e.team === 0 && core && (this.selected.has(e.id) || this.selected.has(core.id))) {
+      if (z < .6) this.label(`◇${core.energy}`, p.x + r + 36, p.y - 17, energyColor, 11)
+      else this.label(`◇${core.energy}`, p.x, p.y + r + 36, energyColor, 11)
     }
+    if (e.hp < e.maxHp || s?.select > .2) this.drawHealth(e, p, r, Math.max(28, r * 1.05), color)
   }
   drawCore(e) {
     if (e.dock || !this.visible(e.x, e.y)) return;
     const c = this.ctx, s = this.states.get(e.id); if (!s) return;
     const p = this.screen(s.x, s.y), z = this.camera.z, color = coreColor(e);
     const pulse = this.reducedMotion ? 1 : 1 + Math.sin(this.realTime * 2.6 + e.id) * .045;
-    const radius = Math.max(6.5, 12 * z) * pulse;
-    this.selectionRing(p.x, p.y, 15 * z, s.select, color);
+    const radius = Math.max(z < .25 ? 4 : 7, 16 * z) * pulse
+    this.selectionRing(p.x, p.y, radius, s.select, color)
+    this.labelSpace(p.x, p.y, 2 * radius, 2.5 * radius, true)
     this.drawCoreLight(p.x, p.y, radius, color, e.team === -1 ? .55 : 1, e.id);
     if (e.team === -1) {
       c.save(); c.setLineDash([2, 5]); circle(c, p.x, p.y, Math.max(radius + 8, 24 * z), null, alpha(color, .5)); c.restore();
@@ -352,9 +511,12 @@ export class Renderer {
     c.save();
     c.translate(x, y); c.rotate(phase * .3); c.setLineDash([radius * .8, radius * .7]);
     circle(c, 0, 0, radius * 2, null, alpha(color, .42 * strength), 1); c.restore();
-    regular(c, x, y, radius, 4, alpha(color, .2), color, 1.8);
-    regular(c, x, y, radius * .59, 4, color, null);
-    regular(c, x, y, radius * .27, 4, '#f1fff8', null);
+    const w = radius * .86, h = radius * 1.23
+    polygon(c, [[x, y-h],[x+w, y],[x, y+h],[x-w, y]], '#102333', color, 1.5)
+    polygon(c, [[x, y-h],[x, y+h],[x-w, y]], alpha(color, .79))
+    polygon(c, [[x, y-h],[x+w, y],[x, y+h*.24]], alpha(color, .48))
+    polygon(c, [[x, y-h],[x-w, y],[x, y+h*.24]], '#edfff9')
+    regular(c, x, y, radius * .31, 4, '#efffff')
   }
   drawCoreInteraction() {
     const c = this.ctx, w = this.getWorld(), drag = this.coreDrag;
@@ -393,23 +555,39 @@ export class Renderer {
   }
   drawCapture(e) {
     if (!e || !this.visible(e.x, e.y, e.r * this.camera.z + 70)) return;
-    const c = this.ctx, p = this.screen(e.x, e.y), r = e.r * this.camera.z, color = teamColor(e.owner);
+    const c = this.ctx, p = this.screen(e.x, e.y), r = e.r * this.camera.z, color = e.contested ? '#efa576' : teamColor(e.owner)
     const progress = clamp(e.progress / e.duration, 0, 1), selected = this.states.get(e.id)?.select || 0;
-    circle(c, p.x, p.y, r, alpha(color, .035));
-    c.save(); c.setLineDash([6, 8]); circle(c, p.x, p.y, r, null, alpha(color, e.contested ? .75 : .4), 1.5); c.restore();
-    this.ringProgress(p.x, p.y, r + 5, progress, color, 2.5);
-    if (selected > .01) this.selectionRing(p.x, p.y, r + 5, selected, color);
-    const iconRadius = Math.max(9, 20 * this.camera.z);
-    regular(c, p.x, p.y, iconRadius, 6, COLORS.ground, color, 1.5, Math.PI / 6);
-    regular(c, p.x, p.y, iconRadius * .38, 4, color);
+    circle(c, p.x, p.y, r, alpha(color, .055), alpha(color, .4), 1)
+    c.save(); c.translate(p.x, p.y)
+    if (r > 35) {
+      c.setLineDash([2, 8]); circle(c, 0, 0, r - 6, null, alpha(color, .42), 2); c.setLineDash([])
+      regular(c, 0, 0, r * .56, 6, null, alpha(color, .14), 1, Math.PI / 6)
+      regular(c, 0, 0, r * .51, 6, null, alpha(color, .1), 1, Math.PI / 6)
+    }
+    for (let i = 0; i < 4; i++) {
+      c.rotate(TAU / 4)
+      c.beginPath(); c.arc(0, 0, r, -.21, .21)
+      const marker = e.contested ? (i % 2 ? COLORS.enemy : COLORS.ally) : color
+      c.strokeStyle = marker; c.lineWidth = 3; c.stroke()
+      if (r > 35) polygon(c, [[r-5,-4],[r-11,0],[r-5,4]], marker)
+    }
+    c.restore()
+    this.ringProgress(p.x, p.y, r + 5, progress, color, 2.5)
+    if (selected > .01) this.selectionRing(p.x, p.y, r + 5, selected, color)
+    const iconRadius = Math.max(9, 24 * this.camera.z)
+    regular(c, p.x, p.y, iconRadius, 6, '#0e1b28', color, 1.6, Math.PI / 6)
+    regular(c, p.x, p.y, iconRadius * .73, 6, alpha(color, .18), alpha(color, .56), 1, Math.PI / 6)
+    regular(c, p.x, p.y, iconRadius * .44, 4, color)
+    this.labelSpace(p.x, p.y, iconRadius * 2, iconRadius * 2, true)
     const labelY = p.y - r - 22;
-    this.label('中央中继站', p.x, labelY, color, 11);
+    if (p.x < 40 || p.x > this.width - 40) return
     const remaining = timerText(e.duration - e.progress);
     const status = e.contested ? `争夺中 · 计时暂停 ${remaining}` : e.owner == null ? `派兵占领 · 每 ${timerText(e.duration)} 获得核心` : `${e.owner === 0 ? '我方控制' : '敌方控制'} · 核心 ${remaining}`;
-    this.label(status, p.x, p.y + r + 23, color, 11);
+    const compact = this.height < 500 && p.y + r + 23 > this.height - 95
+    if (!compact) this.label('中央中继站', p.x, labelY, color, 11)
+    if (p.x >= 75 && p.x <= this.width - 75) this.label(status, p.x, compact ? labelY : p.y + r + 23, color, 11)
   }
-  unitGlyph(type, r, color, fill = color, recoil = 0) {
-    const c = this.ctx;
+  unitGlyph(type, r, color, fill = color, recoil = 0, c = this.ctx) {
     if (type === 'sniper') {
       polygon(c, [[r * .65, 0], [-r * .65, -r * .54], [-r * .93, 0], [-r * .65, r * .54]], fill);
       segment(c, -recoil * 2, 0, r * 1.65 - recoil * 3, 0, fill, 1.6);
@@ -442,28 +620,31 @@ export class Renderer {
       rounded(c, -recoil * 4, -r * .12, r * 1.65, r * .24, 1.5, fill);
       segment(c, r * 1.58 - recoil * 4, -r * .22, r * 1.58 - recoil * 4, r * .22, fill, 2);
     } else if (type === 'tank') {
-      rounded(c, -r * .8, -r * .8, r * 1.6, r * 1.6, 3, alpha(color, .15), color, 1.3);
-      segment(c, -r * .5, -r * .56, r * .5, -r * .56, color, 2);
-      segment(c, -r * .5, r * .56, r * .5, r * .56, color, 2);
+      polygon(c, [[-.82*r,-.76*r],[.52*r,-.76*r],[.88*r,-.42*r],[.88*r,.42*r],[.52*r,.76*r],[-.82*r,.76*r]], '#152739', color, 1.4)
+      for (const y of [-.59, .59]) {
+        segment(c, -r * .62, r * y, r * .43, r * y, color, Math.max(1.5, r * .16))
+        if (r > 12) segment(c, -r * .41, r * (y - .08), -r * .41, r * (y + .08), COLORS.ground, 1.6)
+      }
       rounded(c, -r * .35 - recoil * 3, -r * .31, r * .8, r * .62, 2, fill);
       segment(c, 0, 0, r * 1.35 - recoil * 4, 0, fill, 2.8);
-    } else polygon(c, [[r * 1.2, 0], [-r * .8, -r * .73], [-r * .43, 0], [-r * .8, r * .73]], fill);
+    } else {
+      polygon(c, [[r * 1.28, 0], [-r * .86, -r * .85], [-r * .5, 0], [-r * .86, r * .85]], fill, '#0d1b29', .9)
+      if (r >= 6) polygon(c, [[r * .55, 0], [-r * .44, 0], [-r * .61, r * .59]], '#0e485d78')
+    }
   }
   drawUnit(e) {
     const s = this.states.get(e.id); if (!s || !this.visible(s.x, s.y)) return;
     const c = this.ctx, z = this.camera.z, p = this.screen(s.x, s.y), vehicle = UNITS[e.type]?.producer === 'factory';
     const color = e.team ? COLORS.enemy : UNITS[e.type]?.color || COLORS.ally;
-    const r = Math.max(vehicle ? 8 : 4.5, e.r * z);
+    const r = Math.max(vehicle ? 7 : 4.5, e.r * z)
+    if (s.select > .01 || z > .42) circle(c, p.x, p.y, r * 1.06, '#07162480')
+    this.labelSpace(p.x, p.y, r * 2.4, r * 2, true)
     this.selectionRing(p.x, p.y, r, s.select, color);
     c.save(); c.translate(p.x, p.y); c.rotate(s.angle);
     const born = this.reducedMotion ? 1 : easeBack(s.age / .3); c.scale(born, born);
     this.unitGlyph(e.type, r, color, s.hit > 0 ? '#f5faf8' : color, s.recoil);
     c.restore();
-    if (e.hp < e.maxHp || s.select > .2) {
-      const width = vehicle ? 24 : 16;
-      rounded(c, p.x - width / 2, p.y - r - 10, width, 2, 1, '#333c44'); rounded(c, p.x - width / 2, p.y - r - 10, width * e.hp / e.maxHp, 2, 1, color);
-      this.healthLabel(`${Math.ceil(e.hp)}/${e.maxHp}`, p.x, p.y - r - 23, color, 9);
-    }
+    if (e.hp < e.maxHp || s.select > .2) this.drawHealth(e, p, r, vehicle ? 24 : 16, color)
   }
   drawRoutes(w) {
     const c = this.ctx;
@@ -488,36 +669,70 @@ export class Renderer {
       c.save(); c.setLineDash([3, 9]); c.lineDashOffset = this.reducedMotion ? 0 : -this.realTime * 18;
       c.beginPath(); const start = this.screen(s.x, s.y); c.moveTo(start.x, start.y);
       for (const point of e.path) { const p = this.screen(point.x, point.y); c.lineTo(p.x, p.y); }
-      c.strokeStyle = alpha(color, .27); c.lineWidth = 1; c.stroke(); c.restore();
-      const dest = e.path[e.path.length - 1], p = this.screen(dest.x, dest.y); circle(c, p.x, p.y, 3, null, alpha(color, .5), 1);
+      c.strokeStyle = alpha(color, this.selected.size > 8 ? .3 : .62); c.lineWidth = 1.4; c.stroke(); c.restore()
+      const dest = e.path[e.path.length - 1], p = this.screen(dest.x, dest.y)
+      regular(c, p.x, p.y, 4, 4, COLORS.ground, alpha(color, .85), 1.2)
     }
   }
   drawEffects() {
-    const c = this.ctx, z = this.camera.z, w = this.getWorld();
+    const c = this.ctx, z = this.camera.z, markerScale = clamp(z, .7, 1.2), w = this.getWorld()
     for (const e of this.vfx) {
-      if (w.visibleAt && !['order', 'blocked-order'].includes(e.type)) {
-        const drag = e.type === 'particle' ? (1 - Math.exp(-3 * e.age)) / 3 : 0;
-        if (!w.visibleAt(0, e.x + (e.vx || 0) * drag, e.y + (e.vy || 0) * drag) || e.type === 'shot' && !w.visibleAt(0, e.tx, e.ty)) continue;
+      if (e.type === 'particle' && (this.reducedMotion || z < .35)) continue
+      const drag = e.type === 'particle' ? (1 - Math.exp(-3 * e.age)) / 3 : 0
+      const x = e.x + (e.vx || 0) * drag, y = e.y + (e.vy || 0) * drag
+      if (w.visibleAt && e.type !== 'order' && e.type !== 'blocked-order') {
+        if (!w.visibleAt(0, x, y) || e.type === 'shot' && !w.visibleAt(0, e.tx, e.ty)) continue
       }
-      const t = e.age / e.duration, p = this.screen(e.x, e.y); c.save();
+      const t = e.age / e.duration, p = this.screen(x, y)
+      c.save()
       if (e.type === 'particle') {
-        const drag = (1 - Math.exp(-3 * e.age)) / 3;
-        const q = this.screen(e.x + e.vx * drag, e.y + e.vy * drag);
-        c.globalAlpha = (1 - t) ** 1.5; c.translate(q.x, q.y); c.rotate(t * 2);
-        const r = e.size * z; c.fillStyle = e.color; c.fillRect(-r, -r, r * 2, r * 2);
+        c.globalAlpha = (1 - t) ** 1.5
+        c.translate(p.x, p.y)
+        c.rotate(Math.atan2(e.vy, e.vx) + t)
+        const r = e.size * z
+        c.beginPath()
+        c.moveTo(r * 1.8, 0)
+        c.lineTo(-r, -r * .7)
+        c.lineTo(-r * .55, r * .7)
+        c.fillStyle = e.color
+        c.fill()
       } else if (e.type === 'blocked-order') {
-        c.globalAlpha = 1 - t; const r = (7 + t * 4) * z;
+        c.globalAlpha = 1 - t
+        const r = (7 + (this.reducedMotion ? 0 : t * 4)) * markerScale
         segment(c, p.x - r, p.y - r, p.x + r, p.y + r, e.color, 2); segment(c, p.x - r, p.y + r, p.x + r, p.y - r, e.color, 2);
-      } else if (e.type === 'ring' || e.type === 'order') {
-        const r = (5 + easeOut(t) * e.radius) * z; c.globalAlpha = (1 - t) ** 1.4;
+      } else if (e.type === 'order') {
+        const phase = this.reducedMotion ? 1 : easeOut(t)
+        c.translate(p.x, p.y)
+        c.scale(markerScale, markerScale)
+        c.globalAlpha = 1 - t * t
+        if (e.attack) {
+          const r = 9 + (1 - phase) * 13
+          circle(c, 0, 0, r, null, alpha(e.color, .55), 1.5)
+          for (let i = 0; i < 4; i++) {
+            polygon(c, [[r - 2, 0], [r + 5, -3.5], [r + 5, 3.5]], e.color)
+            c.rotate(TAU / 4)
+          }
+        } else {
+          regular(c, 0, 0, 7, 4, COLORS.ground, e.color, 2)
+          regular(c, 0, 0, 2.5, 4, e.color)
+          circle(c, 0, 0, 9 + phase * 19, null, alpha(e.color, .55), 1.5)
+        }
+      } else if (e.type === 'ring') {
+        const r = (5 + (this.reducedMotion ? 1 : easeOut(t)) * e.radius) * z
+        c.globalAlpha = (1 - t) ** 1.4
         circle(c, p.x, p.y, r, null, e.color, 1.5 - t * .5);
-        if (e.type === 'order') { circle(c, p.x, p.y, (2 + t * 10) * z, null, e.color, 1); circle(c, p.x, p.y, 2 * z, e.color); }
       } else if (e.type === 'flash') {
-        c.globalAlpha = (1 - t) ** 2; circle(c, p.x, p.y, e.radius * z * (.4 + easeOut(t)), e.color);
+        c.globalAlpha = (1 - t) ** 2
+        regular(c, p.x, p.y, e.radius * z * (this.reducedMotion ? .6 : .4 + easeOut(t)), 4, e.color)
       } else if (e.type === 'shot') {
         const flight = clamp(t / .62, 0, 1), trail = Math.max(0, flight - .24), target = this.screen(e.tx, e.ty);
         const rocket = e.weapon === 'rocketeer', shell = e.weapon === 'artillery';
-        if (e.weapon === 'sniper' && flight < 1) {
+        if (this.reducedMotion) {
+          c.globalAlpha = (1 - t) * .8
+          segment(c, p.x, p.y, target.x, target.y, e.color, e.heavy ? 2 : 1)
+          const r = shell ? 22 : rocket ? 14 : e.weapon === 'sniper' ? 5 : e.heavy ? 10 : 7
+          circle(c, target.x, target.y, r * z, null, e.color, 1.5)
+        } else if (e.weapon === 'sniper' && flight < 1) {
           c.globalAlpha = (1 - flight) * .8;
           segment(c, p.x, p.y, target.x, target.y, e.color, 1.8);
           circle(c, target.x, target.y, 2.5 * z, '#effcf6');
@@ -536,26 +751,38 @@ export class Renderer {
         } else {
           const impact = (t - .62) / .38; c.globalAlpha = 1 - impact;
           const radius = shell ? 44 : rocket ? 22 : e.heavy ? 13 : 7;
-          circle(c, target.x, target.y, (3 + easeOut(impact) * radius) * z, null, e.color, 1.3);
-          if (shell) circle(c, target.x, target.y, (3 + easeOut(impact) * radius * .6) * z, alpha(e.color, .1), e.color, 1);
-          if (impact < .5) circle(c, target.x, target.y, 3 * z * (1 - impact), '#f4fbef');
+          const r = (3 + easeOut(impact) * radius) * z
+          c.translate(target.x, target.y)
+          circle(c, 0, 0, r, null, e.color, 1.3)
+          if (shell) regular(c, 0, 0, r * .68, 6, alpha(e.color, .1), e.color)
+          if (impact < .5) regular(c, 0, 0, 5 * z * (1 - impact), 4, '#f4fbef')
+          if (z >= .4 && (e.heavy || e.weapon === 'sniper')) {
+            c.rotate(Math.atan2(target.y - p.y, target.x - p.x) - .7)
+            const length = (shell ? 13 : 9) * z * (1 - impact)
+            for (let i = 0; i < 3; i++) {
+              polygon(c, [[r, -1.5 * z], [r + length * (i === 1 ? 1.6 : 1), 0], [r, 1.5 * z]], e.color)
+              c.rotate(.7)
+            }
+          }
         }
       }
       c.restore();
     }
   }
   draw(dt) {
-    this.healthLabels = [];
+    this.healthLabels = []; this.labelRows = []
     this.realTime += dt; const c = this.ctx, w = this.getWorld(), z = this.camera.z;
     this.sync(w, dt); c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.lineCap = 'round'; c.lineJoin = 'round'; c.globalAlpha = 1;
     this.drawGround();
     if (!w.captureKnown || w.captureKnown(0)) this.drawCapture(w.capturePoint);
     for (const memory of w.config?.fog ? w.fog.rememberedBuildings(0) : []) this.drawRememberedBuilding(memory);
+    const buildings = w.all(null, 'building').filter(b => this.entityVisible(w, b))
+    for (const b of buildings) if (!b.construction) this.drawFoundation(b)
     this.drawRoutes(w);
     if (this.placement && w.base(0)) {
       const h = w.base(0), p = this.screen(h.x, h.y); c.save(); c.setLineDash([3, 8]); circle(c, p.x, p.y, 560 * z, null, '#88e6c547', 1); c.restore();
     }
-    for (const e of w.all(null, 'building')) if (this.entityVisible(w, e)) this.drawBuilding(e);
+    for (const e of buildings) this.drawBuilding(e)
     for (const e of w.all(null, 'unit')) if (this.entityVisible(w, e)) this.drawUnit(e);
     for (const e of w.cores()) if (this.entityVisible(w, e)) this.drawCore(e);
     if (this.hover && !this.hover.dock && !this.selected.has(this.hover.id) && w.byId(this.hover.id) && this.entityVisible(w, this.hover)) {
@@ -563,11 +790,14 @@ export class Renderer {
       circle(c, p.x, p.y, Math.max(12, this.hover.r * z) + 5, null, alpha(color, .5));
     }
     this.drawEffects();
+    this.drawHealthLabels(this.healthLabels)
+    this.healthLabels = null
     this.drawFog(c, false);
     if (w.capturePoint && w.captureKnown && !w.captureKnown(0)) {
       const point = w.capturePoint, p = this.screen(point.x, point.y);
-      circle(c, p.x, p.y, Math.max(7, 12 * z), null, '#7c8279', 1);
-      this.label('中央据点 · 待侦察', p.x, p.y + 23, '#8c948e', 10);
+      regular(c, p.x, p.y, Math.max(8, 15 * z), 6, '#101b24', '#a29a80', 1.3, Math.PI / 6)
+      regular(c, p.x, p.y, Math.max(3, 6 * z), 4, '#beb493')
+      if (p.x > 55 && p.x < this.width - 55) this.label('中央据点 · 待侦察', p.x, p.y + 23, '#b4b6ae', 10)
     }
     this.drawCoreInteraction();
     if (this.placement) {
@@ -625,9 +855,10 @@ export class Renderer {
   drawMini() {
     const c = this.mc, w = this.getWorld(), width = this.mini.width, height = this.mini.height, sx = width / MAP.w, sy = height / MAP.h;
     c.clearRect(0, 0, width, height); c.fillStyle = '#151b22'; c.fillRect(0, 0, width, height);
-    c.strokeStyle = '#313b45'; c.lineWidth = this.dpr; c.strokeRect(105 * sx, 135 * sy, (MAP.w - 210) * sx, (MAP.h - 250) * sy);
+    const { left, top, right, bottom } = BOUNDS
+    c.fillStyle = '#203546'; c.fillRect(left * sx, top * sy, (right - left) * sx, (bottom - top) * sy)
     for (const o of w.obstacles) circle(c, o.x * sx, o.y * sy, o.r * sx, '#48515a');
-    for (const t of w.terrain) polygon(c, t.points.map(([x, y]) => [x * sx, y * sy]), t.kind === 'water' ? '#365769' : '#6d605c');
+    for (const t of w.terrain) polygon(c, t.points.map(([x, y]) => [x * sx, y * sy]), t.kind === 'water' ? '#34789b' : '#926f5f');
     for (const memory of w.config?.fog ? w.fog.rememberedBuildings(0) : []) {
       c.strokeStyle = '#a6b2ad'; c.lineWidth = this.dpr; c.strokeRect(memory.x * sx - 2 * this.dpr, memory.y * sy - 2 * this.dpr, 4 * this.dpr, 4 * this.dpr);
     }
@@ -644,11 +875,13 @@ export class Renderer {
         continue;
       }
       c.fillStyle = e.team === -1 ? COLORS.neutral : e.team === 1 ? COLORS.enemy : e.kind === 'core' ? coreColor(e) : e.kind === 'building' ? COLORS[e.type] : UNITS[e.type]?.color || COLORS.ally;
-      const size = (e.kind === 'building' ? 3.5 : 2) * this.dpr; c.fillRect(e.x * sx - size / 2, e.y * sy - size / 2, size, size);
+      const size = (e.kind === 'building' ? 4 : 2.5) * this.dpr
+      if (e.type === 'hq') regular(c, e.x * sx, e.y * sy, 3.6 * this.dpr, 4, c.fillStyle, '#07121c', this.dpr)
+      else c.fillRect(e.x * sx - size / 2, e.y * sy - size / 2, size, size)
     }
     this.drawFog(c, true);
     if (w.capturePoint && w.captureKnown && !w.captureKnown(0)) regular(c, w.capturePoint.x * sx, w.capturePoint.y * sy, 3 * this.dpr, 4, '#7c8279');
-    const a = this.world(0, 0), b = this.world(this.width, this.height); c.strokeStyle = '#aab9c480'; c.lineWidth = this.dpr;
+    const a = this.world(0, 0), b = this.world(this.width, this.height); c.strokeStyle = '#c1e1f2bb'; c.lineWidth = this.dpr;
     c.strokeRect(a.x * sx, a.y * sy, (b.x - a.x) * sx, (b.y - a.y) * sy);
   }
   hit(x, y) {

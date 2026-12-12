@@ -218,3 +218,50 @@ test('selected objects paint exact health and owned core balance directly on the
   assert.ok(labels.includes(`${building.hp}/${building.maxHp}`));assert.ok(labels.includes('◇1234'));
   assert.equal(labels.some(t=>/伤害|射程|速度|视野/.test(t)),false);
 });
+
+test('formation health labels keep their exact values and avoid occupied symbols and one another', () => {
+  const view = drawingView()
+  view.healthLabels = []
+  view.labelSpace(500, 295, 38, 38, true)
+  const troops = Array.from({ length: 9 }, (_, i) => ({ x: 475 + i % 3 * 25, y: 325 + Math.floor(i / 3) * 25 }))
+  for (const [i, p] of troops.entries()) {
+    view.labelSpace(p.x, p.y, 20, 20, true)
+    view.drawHealth({ kind: 'unit', hp: 90 - i, maxHp: 100 }, p, 9, 16, '#88e6c5')
+  }
+  view.drawHealthLabels(view.healthLabels)
+  const labels = view.ctx.commands.filter(([method]) => method === 'fillText')
+  assert.equal(labels.length, troops.length)
+  for (const [i, [, text, x, y]] of labels.entries()) {
+    assert.equal(text, `${90-i}/100`)
+    const half = view.ctx.measureText(text).width / 2 + 4
+    assert.ok(Math.abs(x - 500) >= half + 19 || Math.abs(y - 295) >= 26)
+    for (const p of troops) assert.ok(Math.abs(x - p.x) >= half + 10 || Math.abs(y - p.y) >= 17)
+    for (const [, , px, py] of labels.slice(0, i)) assert.ok(Math.abs(x - px) >= 2 * half || Math.abs(y - py) >= 14)
+  }
+})
+
+test('movement, attack and blocked orders differ by shape even with reduced motion and identical colors', () => {
+  const signatures = new Set()
+  for (const order of [{ type: 'order' }, { type: 'order', attack: true }, { type: 'blocked-order' }]) {
+    const view = drawingView({ visibleAt: () => false })
+    view.vfx = [{ ...order, x: 820, y: 880, color: '#88e6c5', age: .1, duration: .6 }]
+    view.drawEffects()
+    assert.ok(view.ctx.commands.some(([method]) => method === 'stroke'))
+    signatures.add(JSON.stringify(view.ctx.commands))
+    const first = view.ctx.commands.splice(0)
+    view.vfx[0].age = .4
+    view.drawEffects()
+    assert.deepEqual(view.ctx.commands, first, 'reduced motion keeps the marker stationary')
+  }
+  assert.equal(signatures.size, 3)
+})
+
+test('late impacts and fragments vanish when either shot endpoint goes dark', () => {
+  for (const reducedMotion of [true, false]) for (const hidden of [800, 1000]) {
+    const view = drawingView({ visibleAt: (_, x) => x !== hidden })
+    view.reducedMotion = reducedMotion
+    view.vfx = [{ type: 'shot', weapon: 'artillery', heavy: true, x: 800, y: 800, tx: 1000, ty: 800, color: '#f0abbb', age: .36, duration: .5 }]
+    view.drawEffects()
+    assert.deepEqual(view.ctx.commands, [])
+  }
+})
