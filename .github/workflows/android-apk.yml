@@ -2,6 +2,11 @@ name: 碎片战争 · Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      smoke:
+        description: 在 Android 15 模拟器上验证安装和开局
+        type: boolean
+        default: true
   push:
     branches: [main, 'build/android-*']
     paths:
@@ -56,6 +61,12 @@ jobs:
             unset KEY_B64
             node android/build.mjs
           fi
+      - name: 在模拟器安装并试玩
+        if: inputs.smoke || startsWith(github.ref, 'refs/heads/build/android-')
+        timeout-minutes: 8
+        run: |
+          if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -u)" /dev/kvm; fi
+          bash android/smoke.sh
       - name: 上传单个 APK
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
