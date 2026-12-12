@@ -17,3 +17,11 @@ node_modules/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Android packages and private signing material
+prism-rts/android/out/
+*.apk
+*.idsig
+*.keystore
+*.p12
+*.jks

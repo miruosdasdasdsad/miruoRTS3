@@ -1,0 +1,72 @@
+name: 碎片战争 · Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'build/android-*']
+    paths:
+      - '.github/workflows/android-apk.yml'
+      - 'prism-rts/android/**'
+      - 'prism-rts/dist/**'
+      - 'prism-rts/package.json'
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: prism-rts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: 检查游戏源码并运行测试
+        run: npm run check && npm test
+      - name: 准备 Android SDK
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
+            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+      - name: 打包、签名并验证
+        env:
+          KEY_B64: ${{ github.ref == 'refs/heads/main' && secrets.PRISM_KEYSTORE_BASE64 || '' }}
+          PRISM_STORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.PRISM_STORE_PASSWORD || '' }}
+        run: |
+          if [[ -z "$KEY_B64" && -z "$PRISM_STORE_PASSWORD" ]]; then
+            node android/build.mjs --preview
+            echo '预览包使用独立包名和临时签名，无法覆盖之前的预览包。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            : "${KEY_B64:?缺少 PRISM_KEYSTORE_BASE64}" "${PRISM_STORE_PASSWORD:?缺少 PRISM_STORE_PASSWORD}"
+            umask 077
+            export PRISM_KEYSTORE="$RUNNER_TEMP/prism-tablet.p12"
+            trap 'rm -f "$PRISM_KEYSTORE"' EXIT
+            printf '%s' "$KEY_B64" | base64 --decode > "$PRISM_KEYSTORE"
+            unset KEY_B64
+            node android/build.mjs
+          fi
+      - name: 上传单个 APK
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: prism-rts/android/out/*.apk
+          if-no-files-found: error
+          archive: false
+          retention-days: 30
+      - name: 生成平板下载入口
+        env:
+          APK_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "### [下载《碎片战争》APK]($APK_URL)" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum android/out/*.apk >> "$GITHUB_STEP_SUMMARY"

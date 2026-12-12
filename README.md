@@ -13,6 +13,10 @@ npm start
 
 在浏览器打开 <http://localhost:4173/>，或在 Windows 中双击 `prism-rts/start.cmd`。
 
+## Android 平板
+
+[打包与安装《碎片战争》](prism-rts/android/README.md) · 在 `prism-rts/` 运行 `npm run apk` 导出离线 APK，连接并授权平板后可运行 `npm run apk:install` 打包、覆盖安装并启动游戏。网页版本的运行方式保持不变。
+
 ## 验证
 
 在 `prism-rts` 目录执行：

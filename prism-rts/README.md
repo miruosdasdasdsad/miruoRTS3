@@ -64,6 +64,10 @@ const secondPlayer = readPlayerState(world, 1)
 - 此服务器只提供 `dist` 中的游戏静态文件。停止前台服务可按 Ctrl+C。
 - 本次后台部署的进程号保存在 `server.pid`，日志位于 `server.log` 和 `server-error.log`。
 
+## Android 平板
+
+[APK 打包与安装指南](android/README.md) 提供 GitHub Actions 下载、`npm run apk` 导出和 `npm run apk:install` 连接设备安装三种用法。桌面图标名称为「碎片战争」，应用直接读取随包附带的 `dist/`，无需启动本地服务器。系统 WebView 和浏览器的存储相互独立，原有地图、数值配置和报告可以用 JSON 转移。
+
 ## 数值实验室与对局图表
 
 启动后访问 [数值实验室](http://localhost:4173/lab.html)，或点击游戏右上角“数值实验室”。实验室与游戏共用本地静态服务，无需安装依赖。打开实验室会暂停原战局；返回原战场后点继续即可。
