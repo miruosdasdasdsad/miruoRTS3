@@ -1,4 +1,5 @@
 import { MAP, BUILDINGS, UNITS, clamp } from './engine.js';
+import { buildingWorkState } from './production.js';
 import { polygonBounds } from './terrain.js';
 
 const TAU = Math.PI * 2;
@@ -154,6 +155,17 @@ export class Renderer {
     const width = c.measureText(text).width;
     rounded(c, x - width / 2 - 6, y - 9, width + 12, 18, 4, '#141a20e8'); c.fillStyle = color; c.fillText(text, x, y);
   }
+  healthLabel(text, x, y, color, size = 10) {
+    const boxes = this.healthLabels ||= [], width = text.length * size * .64 + 12;
+    let point = { x, y };
+    search: for (let row = 0; row < 16; row++) for (const offset of [0, -1, 1, -2, 2]) {
+      const candidate = { x: clamp(x + offset * (width + 4), width / 2 + 7, this.width - width / 2 - 7), y: clamp(y - row * 21, 13, this.height - 13) };
+      if (!boxes.some(b => Math.abs(b.x - candidate.x) < (b.width + width) / 2 + 3 && Math.abs(b.y - candidate.y) < 20)) { point = candidate; break search; }
+    }
+    boxes.push({ ...point, width });
+    if (Math.hypot(point.x - x, point.y - y) > 5) segment(this.ctx, x, y + 9, point.x, point.y + 8, alpha(color, .35));
+    this.label(text, point.x, point.y, color, size);
+  }
   drawGround() {
     const c = this.ctx, z = this.camera.z;
     c.fillStyle = COLORS.outside; c.fillRect(0, 0, this.width, this.height);
@@ -274,11 +286,16 @@ export class Renderer {
         circle(c, p.x + Math.cos(a) * (r + 8), p.y + Math.sin(a) * (r + 8), 2, color);
       }
       this.label(active ? `${Math.ceil(e.construction)}s` : '暂停 · 建造厂缺核心', p.x, p.y + r + 24, active ? COLORS.text : '#e9c779', 11);
-    } else if (e.buildJob || e.job || e.researchJob) {
-      const job = e.buildJob || e.job || e.researchJob, running = !job.paused && (e.buildJob ? this.getWorld().constructionHasCore(job) && job.paidCore : e.powered && e.core);
-      this.ringProgress(p.x, p.y, r + 6, 1 - job.remaining / job.total, running ? color : '#e9c779', 2);
-      if (e.buildJob) this.label(job.remaining === 0 ? '就绪 · 点击侧栏放置' : `${BUILDINGS[job.type].name} · ${running ? Math.ceil(job.remaining) + 's' : '暂停'}`, p.x, p.y + r + 34, job.remaining === 0 ? color : COLORS.text, 10);
-      if (e.researchJob) this.label(`研究 · ${running ? Math.ceil(job.remaining) + 's' : '暂停'}`, p.x, p.y + r + 34, running ? color : '#e9c779', 10);
+    } else if (job || e.productionType) {
+      const running = !job?.paused && (e.buildJob ? this.getWorld().constructionHasCore(job) && job.paidCore : e.powered && e.core);
+      this.ringProgress(p.x, p.y, r + 6, job ? 1 - job.remaining / job.total : 0, running ? color : '#e9c779', 2);
+      const type = job?.type || e.productionType, x = p.x + r + 19;
+      c.save(); c.translate(x, p.y);
+      if (UNITS[type]) this.unitGlyph(type, 8, color, color);
+      else if (BUILDINGS[type]) this.glyph(type, 9, color);
+      c.restore();
+      if (e.buildJob?.remaining === 0) this.label('✓', x, p.y + 23, color, 12);
+      if (e.researchJob) this.label('⌘', x, p.y + 23, color, 12);
     }
     if (!underConstruction && BUILDINGS[e.type].acceptsCore && energyPresence > .01) {
       const phase = this.reducedMotion || !working ? 0 : this.realTime * .65;
@@ -302,11 +319,17 @@ export class Renderer {
       segment(c, x - 2.5, y, x - .5, y + 2, color, 1.5); segment(c, x - .5, y + 2, x + 3, y - 2.5, color, 1.5);
     }
     if (e.type === 'cache') this.label(s?.select > .2 ? '击毁后派兵回收核心' : BUILDINGS[e.type].name, p.x, p.y + r + 17, COLORS.neutral, 11);
-    else if (!e.powered && !underConstruction) this.label('停电', p.x, p.y + r + 17, '#e9c779');
     else if (!underConstruction && (s?.select > .2 || e.type === 'hq')) this.label(BUILDINGS[e.type].name, p.x, p.y + r + 17, e.team === 1 ? '#f1a2ac' : COLORS.text, 11);
+    const w = this.getWorld();
+    if (e.team === 0 && !underConstruction && w.dockedCore) {
+      const state = buildingWorkState(w, e);
+      if (['core','energy','power','cap','paused'].includes(state.kind)) this.label(state.symbol, p.x + r + 19, p.y + 23, '#e9c779', 12);
+    }
+    if (e.team === 0 && core && (this.selected.has(e.id) || this.selected.has(core.id))) this.label(`◇${core.energy}`, p.x, p.y + r + 36, energyColor, 11);
     if (e.hp < e.maxHp || s?.select > .2) {
       const width = Math.max(28, r * 1.05), top = p.y - r - 13;
       rounded(c, p.x - width / 2, top, width, 2, 1, '#333c44'); rounded(c, p.x - width / 2, top, width * e.hp / e.maxHp, 2, 1, color);
+      this.healthLabel(`${Math.ceil(e.hp)}/${e.maxHp}`, p.x, top - 11, color, 10);
     }
   }
   drawCore(e) {
@@ -320,7 +343,7 @@ export class Renderer {
     if (e.team === -1) {
       c.save(); c.setLineDash([2, 5]); circle(c, p.x, p.y, Math.max(radius + 8, 24 * z), null, alpha(color, .5)); c.restore();
       this.label('无主核心 · 派兵回收', p.x, p.y + radius + 17, color, 10);
-    } else if (s.select > .2 || !e.path?.length) this.label(String(e.serial).padStart(2, '0'), p.x, p.y + radius + 15, COLORS.muted, 10);
+    } else if (e.team === 0 && this.selected.has(e.id)) this.label(`◇${e.energy}`, p.x, p.y + radius + 17, color, 11);
   }
   drawCoreLight(x, y, radius, color, strength = 1, seed = 0) {
     const c = this.ctx, phase = this.reducedMotion ? .3 : this.realTime * .85 + seed;
@@ -337,11 +360,11 @@ export class Renderer {
     const c = this.ctx, w = this.getWorld(), drag = this.coreDrag;
     if (this.coreHold) {
       const hold = this.coreHold, entity = w.byId(hold.entityId), core = w.byId(hold.coreId);
-      if (entity && core) {
-        const p = this.screen(entity.x, entity.y), radius = Math.max(21, entity.r * this.camera.z + 12), progress = clamp((performance.now() - hold.startedAt) / hold.duration, 0, 1), color = coreColor(core);
+      if (entity && (core || entity.team === 0)) {
+        const p = this.screen(entity.x, entity.y), radius = Math.max(21, entity.r * this.camera.z + 12), progress = clamp((performance.now() - hold.startedAt) / hold.duration, 0, 1), color = core ? coreColor(core) : COLORS.ally;
         circle(c, p.x, p.y, radius, null, alpha(color, .22), 3);
         this.ringProgress(p.x, p.y, radius, progress, color, 3);
-        if (progress > .15) this.label('长按抓取核心', p.x, p.y - radius - 17, color, 10);
+        if (progress > .15) this.label(entity.kind === 'building' ? '长按打开轮盘' : '长按抓取核心', p.x, p.y - radius - 17, color, 10);
       }
     }
     if (!drag) return;
@@ -384,7 +407,6 @@ export class Renderer {
     const remaining = timerText(e.duration - e.progress);
     const status = e.contested ? `争夺中 · 计时暂停 ${remaining}` : e.owner == null ? `派兵占领 · 每 ${timerText(e.duration)} 获得核心` : `${e.owner === 0 ? '我方控制' : '敌方控制'} · 核心 ${remaining}`;
     this.label(status, p.x, p.y + r + 23, color, 11);
-    if (e.contested || selected > .2) this.label(`我方 ${e.occupants?.[0] || 0}  ·  敌方 ${e.occupants?.[1] || 0}`, p.x, p.y + r + 44, COLORS.text, 10);
   }
   unitGlyph(type, r, color, fill = color, recoil = 0) {
     const c = this.ctx;
@@ -440,6 +462,7 @@ export class Renderer {
     if (e.hp < e.maxHp || s.select > .2) {
       const width = vehicle ? 24 : 16;
       rounded(c, p.x - width / 2, p.y - r - 10, width, 2, 1, '#333c44'); rounded(c, p.x - width / 2, p.y - r - 10, width * e.hp / e.maxHp, 2, 1, color);
+      this.healthLabel(`${Math.ceil(e.hp)}/${e.maxHp}`, p.x, p.y - r - 23, color, 9);
     }
   }
   drawRoutes(w) {
@@ -522,6 +545,7 @@ export class Renderer {
     }
   }
   draw(dt) {
+    this.healthLabels = [];
     this.realTime += dt; const c = this.ctx, w = this.getWorld(), z = this.camera.z;
     this.sync(w, dt); c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.lineCap = 'round'; c.lineJoin = 'round'; c.globalAlpha = 1;
     this.drawGround();

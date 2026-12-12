@@ -27,7 +27,9 @@ export class World {
     this.balance = freezeBalance(createBalance(profile));
     this.buildings = this.balance.buildings; this.units = this.balance.units;
     this.terrain = terrain; this.obstacles = obstacles; this.entityIndex = new Map(); this.navigation = new Navigation(this);
-    this.config = { rate: this.balance.economy.rate, ai: true, difficulty: 'normal', invincible: false, fog: true, ...config };
+    this.config = { rate: this.balance.economy.rate, ai: true, difficulty: 'normal', invincible: false, fog: true, mode: 'single', ...config };
+    if (!['single', 'pvp'].includes(this.config.mode)) throw new RangeError('对局模式必须为 single 或 pvp');
+    if (this.config.mode === 'pvp') this.config = Object.freeze({ ...this.config, ai: false, invincible: false, fog: true });
     this.fog = new FogOfWar(MAP.w, MAP.h); this.visibilityDirty = true;
     this.result = null; this.aiClock = 0; this.nextRaid = this.config.difficulty === 'hard' ? 80 : this.config.difficulty === 'easy' ? 180 : 120;
     this.stats = [{ kills: 0, produced: 0, spent: 0 }, { kills: 0, produced: 0, spent: 0 }];
@@ -56,6 +58,12 @@ export class World {
   all(team, kind) { return this.entities.filter(e => living(e) && (team == null || e.team === team) && (!kind || e.kind === kind)); }
   base(team) { return this.all(team, 'building').find(e => e.type === 'hq'); }
   cores(team) { return this.all(team, 'core'); }
+  get winner() { return this.result === 'victory' ? 0 : this.result === 'defeat' ? 1 : null; }
+  resultFor(team) {
+    if (team !== 0 && team !== 1) throw new RangeError('玩家身份必须为 0 或 1');
+    return this.winner === null ? null : this.winner === team ? 'victory' : 'defeat';
+  }
+  teamName(team) { return this.config.mode === 'pvp' ? `玩家 ${team + 1}` : team ? '敌方' : '我方'; }
   refreshVisibility() { this.fog.update(this.entities); this.visibilityDirty = false; }
   canSee(team, entity) {
     if (!entity || entity.hp <= 0) return false;
@@ -75,7 +83,7 @@ export class World {
   logAt(text, level, entity) { this.log(text, level, [0, 1].filter(team => this.canSee(team, entity))); }
   addBuilding(type, team, x, y, construction = 0, builderId = null) {
     const d = this.buildings[type];
-    const e = { id: this.nextId++, kind: 'building', type, team, x, y, hp: d.hp, maxHp: d.hp, r: d.r, core: null, construction, buildTime: construction, builderId, buildJob: null, queue: [], job: null, researchJob: null, cooldown: 0, angle: 0, rally: null, powered: true };
+    const e = { id: this.nextId++, kind: 'building', type, team, x, y, hp: d.hp, maxHp: d.hp, r: d.r, core: null, construction, buildTime: construction, builderId, buildJob: null, productionType: null, productionCycle: 0, job: null, researchJob: null, cooldown: 0, angle: 0, rally: null, powered: true };
     this.entities.push(e); this.entityIndex.set(e.id, e); this.visibilityDirty = true;
     if (!construction) this.unlockBuildingUnits(e);
     return e;
@@ -115,7 +123,7 @@ export class World {
       core.serial = this.cores(team).length + 1; core.team = team;
       this.stats[team].coresRecovered = (this.stats[team].coresRecovered || 0) + 1;
       this.visibilityDirty = true;
-      this.logAt(`${team ? '敌方' : '我方'}回收了一个能量核心。`, team ? 'danger' : 'good', core);
+      this.logAt(`${this.teamName(team)}回收了一个能量核心。`, this.config.mode === 'pvp' ? 'info' : team ? 'danger' : 'good', core);
       this.effects.push({ type: 'order', team, x: core.x, y: core.y, life: 1.2, max: 1.2 });
     }
     const point = this.capturePoint;
@@ -127,7 +135,7 @@ export class World {
     const owner = point.occupants[0] ? 0 : point.occupants[1] ? 1 : null;
     if (point.owner !== owner) {
       point.owner = owner; point.progress = 0;
-      if (owner !== null) this.logAt(`${owner ? '敌方' : '我方'}开始控制中央据点，每驻守 ${point.duration} 秒可获得一个核心。`, owner ? 'danger' : 'good', point);
+      if (owner !== null) this.logAt(`${this.teamName(owner)}开始控制中央据点，每驻守 ${point.duration} 秒可获得一个核心。`, this.config.mode === 'pvp' ? 'info' : owner ? 'danger' : 'good', point);
     }
     if (owner === null) { point.progress = 0; return; }
     point.progress += dt;
@@ -138,7 +146,7 @@ export class World {
         this.addCore(owner, p.x, p.y, 0); point.rewards[owner]++;
         this.stats[owner].coresRecovered = (this.stats[owner].coresRecovered || 0) + 1;
         point.progress = Math.max(0, point.progress - point.duration);
-        this.logAt(`中央据点为${owner ? '敌方' : '我方'}提供了一个核心；继续驻守可再次获得。`, owner ? 'danger' : 'good', this.cores(owner).at(-1));
+        this.logAt(`中央据点为${this.teamName(owner)}提供了一个核心；继续驻守可再次获得。`, this.config.mode === 'pvp' ? 'info' : owner ? 'danger' : 'good', this.cores(owner).at(-1));
         this.effects.push({ type: 'order', team: owner, x: p.x, y: p.y, life: 1.5, max: 1.5 });
       } else point.progress = point.duration;
     }
@@ -185,7 +193,7 @@ export class World {
     if (core.energy < tech.cost) return { ok: false, reason: `此核心能量不足（需要 ${tech.cost}）` };
     this.spend(b, tech.cost);
     b.researchJob = { type: b.type, remaining: tech.time, total: tech.time, paidCore: core.id, paidCost: tech.cost, paused: false };
-    if (!b.team) this.log(`${tech.name}研发开始，需 ${tech.time} 秒；请保持核心接入与供电。`);
+    this.log(`${tech.name}研发开始，需 ${tech.time} 秒；请保持核心接入与供电。`, 'info', [b.team]);
     return { ok: true, job: b.researchJob };
   }
   toggleResearchPause(id) {
@@ -231,7 +239,7 @@ export class World {
     const job = { type, team, builderId: builder.id, remaining: d.time, total: d.time, cost: d.cost, paidCore: null, paidCost: 0, paused: false };
     builder.buildJob = job;
     this.payBuilding(builder, job);
-    if (team === 0) this.log(`已添加${d.name}建造任务，完成后点击图标放置。`);
+    this.log(`已添加${d.name}建造任务，完成后点击图标放置。`, 'info', [team]);
     return { ok: true, job };
   }
   payBuilding(builder, job) {
@@ -259,17 +267,19 @@ export class World {
     if (!placement.ok) return placement;
     const entity = this.addBuilding(type, team, x, y);
     entity.deployed = true; builder.buildJob = null;
-    if (team === 0) this.log(`${this.buildings[type].name}已部署并开始运行。`, 'good');
+    this.log(`${this.buildings[type].name}已部署并开始运行。`, 'good', [team]);
     return { ok: true, entity };
   }
   enqueue(buildingId, type) {
     const b = this.byId(buildingId), d = this.units[type];
     if (!b || !d || d.producer !== b.type || b.construction || this.result) return { ok: false, reason: '此建筑暂时不能生产' };
     if (!this.unitUnlocked(b.team, type)) return { ok: false, reason: `请先建成${this.buildings[d.requires].name}解锁此兵种` };
-    if (b.queue.length + (b.job ? 1 : 0) >= 8) return { ok: false, reason: '生产队列已满（8）' };
-    b.queue.push(type); return { ok: true };
+    if (b.productionType !== type) {
+      if (b.job) { this.refundJob(b, b.job); b.job = null; }
+      b.productionType = type;
+    }
+    return { ok: true };
   }
-  cancelQueued(id, index) { const b = this.byId(id); if (b && index >= 0) b.queue.splice(index, 1); }
   toggleProductionPause(id) {
     const job = this.byId(id)?.job;
     if (!job || this.result) return false;
@@ -278,14 +288,19 @@ export class World {
   cancelProduction(id) {
     const builder = this.byId(id), job = builder?.job;
     if (!job || this.result) return false;
-    this.refundJob(builder, job); builder.job = null;
+    this.refundJob(builder, job); builder.job = null; builder.productionType = null;
     return true;
   }
   undock(coreId) {
     const c = this.byId(coreId); if (!c || c.kind !== 'core') return;
     // Keep the destroyed building's position long enough to eject its core safely.
     const b = this.entities.find(e => e.id === c.dock);
-    if (b) { b.core = null; const p = this.freePosition(b.x, b.y + b.r + 42, c.r); if (p) { c.x = p.x; c.y = p.y; } }
+    if (b) {
+      if (living(b)) for (const key of ['job', 'buildJob', 'researchJob']) {
+        const job = b[key];
+        if (job && job.remaining > 0) { this.refundJob(b, job); b[key] = null; }
+      }
+      b.core = null; const p = this.freePosition(b.x, b.y + b.r + 42, c.r); if (p) { c.x = p.x; c.y = p.y; } }
     c.dock = null; c.targetDock = null; c.dest = null; c.path = []; c.orders = []; c.moveSpeed = 0;
   }
   previewCoreAssignment(coreId, buildingId, { swap = false } = {}) {
@@ -423,7 +438,7 @@ export class World {
     const order = e.orders.shift(), pending = e.orders, origin = this.orderOrigin(e);
     const path = origin ? this.findPath({ ...origin, r: e.r }, order) : [];
     if (path.length) { this.applyOrder(e, order, path); e.orders = pending; }
-    else if (!e.team) this.log('后续指令无法到达，已跳过。', 'danger');
+    else this.log('后续指令无法到达，已跳过。', 'danger', [e.team]);
   }
   move(e, dt, speed, ignoreId = null) {
     if (dt <= 0 || !e.path?.length) { e.moveSpeed = 0; return; }
@@ -449,7 +464,7 @@ export class World {
     if (!e.path.length) { e.dest = null; e.moveSpeed = 0; if (!e.chasing) e.orderGoal = null; if (e.stance === 'move') e.stance = 'guard'; }
   }
   damage(target, amount, attacker) {
-    if (!living(target) || ['core', 'capture'].includes(target.kind) || (target.team === 0 && this.config.invincible)) return;
+    if (this.result || !living(target) || ['core', 'capture'].includes(target.kind) || (target.team === 0 && this.config.invincible)) return;
     if (target.kind === 'unit') amount *= this.unitStats(target).incomingDamage;
     const observedBy = [0, 1].filter(team => this.canSee(team, target));
     target.hp -= amount; target.hit = .15;
@@ -468,8 +483,11 @@ export class World {
     }
     if (target.kind === 'building') {
       target.researchJob = null;
-      this.log(`${target.team ? '敌方' : '我方'}${this.buildings[target.type].name}被摧毁。`, target.team ? 'good' : 'danger', observedBy);
-      if (target.type === 'hq') { this.result = target.team === 1 ? 'victory' : 'defeat'; this.log(this.result === 'victory' ? '敌方建造厂已摧毁，战斗胜利。' : '建造厂失守，战斗结束。', this.result === 'victory' ? 'good' : 'danger'); }
+      this.log(`${this.teamName(target.team)}${this.buildings[target.type].name}被摧毁。`, this.config.mode === 'pvp' ? 'info' : target.team ? 'good' : 'danger', observedBy);
+      if (target.type === 'hq') {
+        this.result = target.team === 1 ? 'victory' : 'defeat';
+        this.log(this.config.mode === 'pvp' ? `${this.teamName(this.winner)}获胜，战斗结束。` : this.result === 'victory' ? '敌方建造厂已摧毁，战斗胜利。' : '建造厂失守，战斗结束。', this.config.mode === 'pvp' ? 'info' : this.result === 'victory' ? 'good' : 'danger');
+      }
     }
   }
   shoot(e, target, d) {
@@ -493,6 +511,7 @@ export class World {
     if (seconds) { this.tick -= seconds; for (const c of this.cores()) if (c.team >= 0) c.energy += Math.round(this.config.rate) * seconds; }
     const grids = [this.grid(0), this.grid(1)];
     for (const e of this.all()) {
+      if (this.result) break;
       if (e.kind === 'capture' || e.team < 0) continue;
       e.hit = Math.max(0, (e.hit || 0) - dt);
       if (e.kind !== 'building') this.nextOrder(e);
@@ -503,7 +522,7 @@ export class World {
         const dest = this.byId(e.targetDock);
         if (dest && this.buildings[dest.type].acceptsCore && !dest.construction && !dest.core && distance(e, dest) < dest.r + 37 && this.segmentClear(e, dest, e.r, dest.id)) {
           e.dock = dest.id; dest.core = e.id; e.targetDock = null; e.path = []; e.dest = null; e.x = dest.x; e.y = dest.y;
-          if (e.team === 0) this.log(`核心 ${String(e.serial).padStart(2, '0')} 已装入${this.buildings[dest.type].name}。`, 'good');
+          this.log(`核心 ${String(e.serial).padStart(2, '0')} 已装入${this.buildings[dest.type].name}。`, 'good', [e.team]);
         } else this.move(e, dt, 105);
         continue;
       }
@@ -514,7 +533,7 @@ export class World {
           this.payBuilding(e, buildJob);
           if (buildJob.paidCore && this.constructionHasCore(buildJob)) {
             buildJob.remaining = Math.max(0, buildJob.remaining - dt);
-            if (!buildJob.remaining && !e.team) this.log(`${this.buildings[buildJob.type].name}已就绪，点击生产图标后放置。`, 'good');
+            if (!buildJob.remaining) this.log(`${this.buildings[buildJob.type].name}已就绪，点击生产图标后放置。`, 'good', [e.team]);
           }
         }
         if (e.construction > 0) {
@@ -524,7 +543,7 @@ export class World {
             e.construction = Math.max(0, e.construction - dt);
             if (!e.construction) {
               this.unlockBuildingUnits(e);
-              if (!e.team) this.log(`${this.buildings[e.type].name}建设完成。`, 'good');
+              this.log(`${this.buildings[e.type].name}建设完成。`, 'good', [e.team]);
             }
           }
           continue;
@@ -535,14 +554,14 @@ export class World {
           research.remaining = Math.max(0, research.remaining - dt);
           if (research.remaining < 1e-9) {
             this.technologies[e.team].add(research.type); e.researchJob = null;
-            if (!e.team) this.log(`${this.buildings[research.type].technology.name}研发完成，永久强化现有与后续全军。`, 'good');
+            this.log(`${this.buildings[research.type].technology.name}研发完成，永久强化现有与后续全军。`, 'good', [e.team]);
           }
         }
         if (e.type === 'barracks' || e.type === 'factory') {
-          if (!e.powered || !e.core) continue;
-          if (!e.job && e.queue.length && this.all(e.team, 'unit').length < 60) {
-            const type = e.queue[0], d = this.units[type];
-            if (this.unitUnlocked(e.team, type) && this.spend(e, d.cost)) { e.queue.shift(); e.job = { type, remaining: d.time, total: d.time, paidCore: e.core, paidCost: d.cost, paused: false }; }
+          if (!e.powered || !this.dockedCore(e) || this.all(e.team, 'unit').length >= 60) continue;
+          if (!e.job && e.productionType) {
+            const type = e.productionType, d = this.units[type];
+            if (d && this.unitUnlocked(e.team, type) && this.spend(e, d.cost)) e.job = { type, remaining: d.time, total: d.time, paidCore: e.core, paidCost: d.cost, paused: false };
           }
           if (e.job && !e.job.paused) {
             e.job.remaining -= dt;
@@ -550,7 +569,7 @@ export class World {
               const p = this.freePosition(e.x + (e.team ? -1 : 1) * (e.r + 34), e.y + 35, this.units[e.job.type].r);
               const u = p && this.addUnit(e.job.type, e.team, p.x, p.y);
               if (u) {
-                e.job = null;
+                e.job = null; e.productionCycle++;
                 const r = e.rally || { x: e.x + (e.team ? -130 : 130), y: e.y + 100 };
                 this.command([u.id], r.x, r.y, null, true);
               }
@@ -591,6 +610,7 @@ export class World {
       }
       if (e.target && !this.byId(e.target)) e.target = null;
     }
+    if (this.result) { this.refreshVisibility(); return; }
     // Gentle collision separation keeps groups legible without changing their orders.
     const army = this.all(null, 'unit');
     for (let i = 0; i < army.length; i++) for (let j = i + 1; j < army.length; j++) {
@@ -685,8 +705,10 @@ export class World {
       if (!b.core) { const free = cores.find(c => !c.dock && !c.targetDock); if (free) this.assign(free.id, b.id); }
       const basic = b.type === 'barracks' ? 'infantry' : 'tank';
       const roster = [basic, basic, ...Object.keys(this.units).filter(type => type !== basic && this.units[type].producer === b.type && this.unitUnlocked(1, type))];
-      const type = roster[(this.stats[1].produced + b.queue.length) % roster.length];
-      if (b.queue.length < 2 && this.all(1, 'unit').length < (this.config.difficulty === 'easy' ? 18 : 40)) this.enqueue(b.id, type);
+      if (!b.productionType || b.aiProductionCycle !== b.productionCycle || b.aiRosterSize !== roster.length) {
+        const type = roster[b.productionCycle % roster.length];
+        this.enqueue(b.id, type); b.aiProductionCycle = b.productionCycle; b.aiRosterSize = roster.length;
+      }
     }
     this.runObjectiveAI();
     if (this.time >= this.nextRaid) {
@@ -736,7 +758,7 @@ export class World {
   }
   snapshot() {
     if (this.visibilityDirty) this.refreshVisibility();
-    return { time: Math.floor(this.time), result: this.result, config: { ...this.config }, balance: createBalance(this.balance), power: this.grid(0),
+    return { time: Math.floor(this.time), result: this.result, winner: this.winner, config: { ...this.config }, balance: createBalance(this.balance), power: this.grid(0),
       fog: { enabled: this.config.fog, cellSize: this.fog.cellSize, teams: [0, 1].map(team => ({ ...this.fog.summary(team), visibleEntityIds: this.all().filter(entity => this.canSee(team, entity)).map(entity => entity.id) })) },
       technologies: this.technologies.map(types => [...types]), unlockedUnits: this.unlockedUnits.map(types => [...types]),
       map: { ...MAP, terrain: this.terrain, obstacles: this.obstacles, ...(this.map ? { profile: createMap(this.map) } : {}) },

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World, UNITS } from '../dist/engine.js';
-import { productionFacilities, productionOrder, productionUnits } from '../dist/production.js';
+import { productionFacilities, productionOrder, productionUnits, buildingWorkState, coreWorkState } from '../dist/production.js';
 
 const advance = (w, seconds) => { for (let i = 0; i < Math.round(seconds * 30); i++) w.update(1 / 30); };
 const pair = type => {
@@ -16,97 +16,62 @@ const pair = type => {
 };
 
 for (const type of ['infantry', 'tank']) {
-  test(`two ${UNITS[type].producer} panels start separate ${type} production and pause independently`, () => {
-    const { w, a, b, ca, cb } = pair(type), d = UNITS[type];
-    assert.deepEqual(productionFacilities(w, type).map(e => e.id), [a.id, b.id]);
-    productionOrder(w, a.id, type); productionOrder(w, b.id, type); advance(w, .5);
-    assert.ok(a.job && b.job); assert.notEqual(a.job, b.job);
-    assert.equal(ca.energy, 180 - d.cost); assert.equal(cb.energy, 180 - d.cost);
-    const remaining = a.job.remaining;
-    assert.equal(productionOrder(w, a.id, type, true).ok, true); advance(w, d.time + .2);
-    assert.equal(a.job.paused, true); assert.equal(a.job.remaining, remaining);
-    assert.equal(b.job, null); assert.equal(w.all(0, 'unit').length, 1);
-    productionOrder(w, a.id, type); assert.equal(a.queue.length, 0); advance(w, d.time + .2);
-    assert.equal(w.all(0, 'unit').length, 2); assert.equal(ca.energy, 180 - d.cost);
+  test(`two ${UNITS[type].producer} buildings continuously produce independently`, () => {
+    const {w,a,b,ca,cb}=pair(type),d=UNITS[type];ca.energy=cb.energy=d.cost*3;
+    assert.deepEqual(productionFacilities(w,type).map(e=>e.id),[a.id,b.id]);
+    productionOrder(w,a.id,type);productionOrder(w,b.id,type);advance(w,.5);
+    const job=structuredClone(b.job);w.undock(ca.id);
+    assert.equal(a.job,null);assert.equal(ca.energy,d.cost*3);assert.deepEqual(b.job,job);
+    advance(w,d.time*3+.5);assert.equal(w.stats[0].produced,3);assert.equal(cb.energy,0);
+    assert.equal(a.productionType,type);assert.equal(b.productionType,type);
   });
 }
 
-test('cancelling one factory refunds its core and preserves the other factory job and orders', () => {
-  const { w, a, b, ca, cb } = pair('infantry');
-  productionOrder(w, a.id, 'infantry'); productionOrder(w, b.id, 'infantry'); productionOrder(w, b.id, 'infantry'); advance(w, .5);
-  const otherJob = structuredClone(b.job), otherQueue = [...b.queue], otherBalance = cb.energy;
-  productionOrder(w, a.id, 'infantry', true); productionOrder(w, a.id, 'infantry', true);
-  assert.equal(a.job, null); assert.equal(ca.energy, 180);
-  assert.deepEqual(b.job, otherJob); assert.deepEqual(b.queue, otherQueue); assert.equal(cb.energy, otherBalance);
-  productionOrder(w, b.id, 'infantry', true);
-  assert.equal(b.queue.length, 0); assert.deepEqual(b.job, otherJob);
-});
-
-test('one factory without a core or enough local energy does not block the other factory', () => {
-  for (const blockedBy of ['core', 'energy']) {
-    const { w, a, b, cb } = pair('infantry');
-    if (blockedBy === 'core') w.undock(cb.id); else cb.energy = UNITS.infantry.cost - 1;
-    productionOrder(w, a.id, 'infantry'); productionOrder(w, b.id, 'infantry'); advance(w, 5);
-    assert.equal(w.all(0, 'unit').length, 1, blockedBy); assert.equal(b.job, null); assert.equal(b.queue.length, 1);
-    assert.equal(productionFacilities(w, 'infantry').length, 2, 'waiting factory must retain its own panel');
+test('one factory without a core or enough local energy never blocks another factory',()=>{
+  for(const blockedBy of ['core','energy']){
+    const {w,a,b,cb}=pair('infantry');if(blockedBy==='core')w.undock(cb.id);else cb.energy=44;
+    productionOrder(w,a.id,'infantry');productionOrder(w,b.id,'infantry');advance(w,5);
+    assert.equal(w.stats[0].produced,1);assert.equal(b.job,null);assert.equal(b.productionType,'infantry');
+    assert.equal(productionFacilities(w,'infantry').length,2);
   }
 });
 
-test('a full queue in one factory does not reject an order to another factory', () => {
-  const { w, a, b } = pair('infantry');
-  for (let i = 0; i < 8; i++) assert.equal(productionOrder(w, a.id, 'infantry').ok, true);
-  assert.equal(productionOrder(w, a.id, 'infantry').ok, false);
-  assert.equal(productionOrder(w, b.id, 'infantry').ok, true);
-  assert.equal(a.queue.length, 8); assert.equal(b.queue.length, 1);
+test('destroyed producers reject stale choices and never redirect commands to another building',()=>{
+  const {w,a,b,ca}=pair('infantry');productionOrder(w,a.id,'infantry');productionOrder(w,b.id,'infantry');advance(w,.5);
+  const job=structuredClone(b.job),energy=ca.energy;w.damage(a,a.hp,{team:1});
+  assert.equal(ca.dock,null);assert.equal(ca.energy,energy,'destruction does not refund unfinished work');
+  assert.deepEqual(productionFacilities(w,'infantry').map(e=>e.id),[b.id]);
+  assert.equal(productionOrder(w,a.id,'infantry').ok,false);assert.deepEqual(b.job,job);
 });
 
-test('destroyed factory panel is removed and stale commands never transfer to a surviving factory', () => {
-  const { w, a, b, ca } = pair('infantry');
-  productionOrder(w, a.id, 'infantry'); productionOrder(w, b.id, 'infantry'); advance(w, .5);
-  const job = structuredClone(b.job);
-  w.damage(a, a.maxHp, { team: 1 });
-  assert.equal(ca.dock, null); assert.deepEqual(productionFacilities(w, 'infantry').map(e => e.id), [b.id]);
-  assert.equal(productionOrder(w, a.id, 'infantry').ok, false); assert.deepEqual(b.job, job); assert.equal(b.queue.length, 0);
-  advance(w, 5); assert.equal(w.all(0, 'unit').length, 1);
+test('production choices reject enemy buildings, incorrect producers and locked units without changing the active recipe',()=>{
+  const {w,a}=pair('infantry'),enemy=w.addBuilding('barracks',1,1600,600);
+  productionOrder(w,a.id,'infantry');advance(w,1);const job=structuredClone(a.job);
+  for(const [id,type] of [[a.id,'tank'],[enemy.id,'infantry'],[a.id,'sniper']])assert.equal(productionOrder(w,id,type).ok,false);
+  assert.deepEqual(a.job,job);assert.equal(a.productionType,'infantry');
+  assert.equal(productionFacilities(w,'infantry').some(e=>e.id===enemy.id),false);
 });
 
-test('production entries exclude enemies and reject orders for the wrong building type', () => {
-  const { w, a } = pair('infantry');
-  const tankFactory = w.addBuilding('factory', 0, 900, 600), enemy = w.addBuilding('barracks', 1, 1600, 600);
-  assert.deepEqual(productionFacilities(w, 'tank').map(e => e.id), [tankFactory.id]);
-  assert.equal(productionFacilities(w, 'infantry').some(e => e.id === enemy.id), false);
-  assert.equal(productionOrder(w, a.id, 'tank').ok, false); assert.equal(a.queue.length, 0);
-  assert.equal(productionOrder(w, enemy.id, 'infantry').ok, false); assert.equal(enemy.queue.length, 0);
+test('each producer lists its complete roster including advanced units',()=>{
+  assert.deepEqual(productionUnits('barracks').sort(),['infantry','rocketeer','sniper','striker']);
+  assert.deepEqual(productionUnits('factory').sort(),['artillery','heavyTank','scout','tank']);
+  assert.deepEqual(productionUnits('power'),[]);
 });
 
-test('each producer lists its full roster including locked advanced units', () => {
-  assert.deepEqual(productionUnits('barracks').sort(), ['infantry', 'rocketeer', 'sniper', 'striker']);
-  assert.deepEqual(productionUnits('factory').sort(), ['artillery', 'heavyTank', 'scout', 'tank']);
-  assert.deepEqual(productionUnits('power'), []);
+test('right clicking a recipe cannot pause, cancel or refund production',()=>{
+  const {w,a,ca}=pair('infantry');productionOrder(w,a.id,'infantry');advance(w,1);
+  const job=structuredClone(a.job),energy=ca.energy;productionOrder(w,a.id,'infantry',true);
+  assert.deepEqual(a.job,job);assert.equal(ca.energy,energy);
 });
 
-test('advanced orders require their unlock and right click cancels only the chosen queued type', () => {
-  const { w, a, b } = pair('infantry');
-  assert.equal(productionOrder(w, a.id, 'sniper').ok, false);
-  w.addBuilding('academy', 0, 1100, 500);
-  for (const type of ['infantry', 'sniper', 'infantry', 'sniper']) assert.equal(productionOrder(w, a.id, type).ok, true);
-  assert.equal(productionOrder(w, a.id, 'sniper', true).ok, true);
-  assert.deepEqual(a.queue, ['infantry', 'sniper', 'infantry']);
-  assert.equal(productionOrder(w, a.id, 'rocketeer', true).ok, false);
-  assert.deepEqual(a.queue, ['infantry', 'sniper', 'infantry']);
-  assert.deepEqual(b.queue, []);
-});
-
-test('clicking another unlocked unit adds an order without resuming or cancelling the paused current unit', () => {
-  const { w, a } = pair('infantry');
-  w.addBuilding('academy', 0, 1100, 500);
-  productionOrder(w, a.id, 'infantry'); advance(w, .5);
-  productionOrder(w, a.id, 'infantry', true);
-  assert.equal(a.job.paused, true);
-  assert.equal(productionOrder(w, a.id, 'sniper').ok, true);
-  assert.equal(a.job.paused, true); assert.deepEqual(a.queue, ['sniper']);
-  assert.equal(productionOrder(w, a.id, 'rocketeer', true).ok, false);
-  assert.equal(a.job.paused, true);
-  productionOrder(w, a.id, 'infantry');
-  assert.equal(a.job.paused, false); assert.deepEqual(a.queue, ['sniper']);
+test('work symbols distinguish local shortages, active work, idle and traveling cores',()=>{
+  const {w,a,ca}=pair('infantry');
+  assert.equal(coreWorkState(w,ca).kind,'idle');
+  productionOrder(w,a.id,'infantry');ca.energy=0;
+  assert.equal(buildingWorkState(w,a).kind,'energy');
+  ca.energy=100;advance(w,.2);assert.equal(coreWorkState(w,ca).kind,'working');
+  w.addBuilding('factory',0,950,600);w.addBuilding('factory',0,1100,600);w.addBuilding('factory',0,1250,600);
+  assert.equal(buildingWorkState(w,a).kind,'power');
+  w.undock(ca.id);assert.equal(buildingWorkState(w,a).kind,'core');assert.equal(coreWorkState(w,ca).kind,'free');
+  w.assign(ca.id,a.id);assert.equal(coreWorkState(w,ca).kind,'moving');
 });

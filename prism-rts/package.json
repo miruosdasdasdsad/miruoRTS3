@@ -7,6 +7,6 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check dist/terrain.js && node --check dist/navigation.js && node --check dist/balance.js && node --check dist/map-config.js && node --check dist/map-editor.js && node --check dist/fog.js && node --check dist/engine.js && node --check dist/telemetry.js && node --check dist/lab-storage.js && node --check dist/lab.js && node --check dist/render.js && node --check dist/interaction.js && node --check dist/core-drag.js && node --check dist/production.js && node --check dist/app.js"
+    "check": "node --check dist/terrain.js && node --check dist/navigation.js && node --check dist/balance.js && node --check dist/map-config.js && node --check dist/map-editor.js && node --check dist/fog.js && node --check dist/engine.js && node --check dist/telemetry.js && node --check dist/lab-storage.js && node --check dist/lab.js && node --check dist/render.js && node --check dist/interaction.js && node --check dist/core-drag.js && node --check dist/production.js && node --check dist/command-wheel.js && node --check dist/players.js && node --check dist/app.js"
   }
 }

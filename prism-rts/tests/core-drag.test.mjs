@@ -30,11 +30,11 @@ test('holding and previewing a swap leaves both buildings, balances and paid tas
   assert.deepEqual(world.snapshot(), before);
 });
 
-test('direct building swaps reserve both slots, travel physically and preserve task progress and original refunds', () => {
+test('direct swaps reserve both slots, refund unfinished tasks and restart production after travel', () => {
   const { world, source, target, first, second, free } = fixture();
   const construction = world.startBuilding(0, 'power').job;
   world.enqueue(target.id, 'infantry'); advance(world, .5);
-  const left = [construction.remaining, target.job.remaining], balances = [first.energy, second.energy];
+  const balances = [first.energy, second.energy];
   const result = world.assign(first.id, target.id, { swap: true });
   assert.equal(result.swapped, true);
   assert.equal(source.core, null); assert.equal(target.core, null);
@@ -43,10 +43,9 @@ test('direct building swaps reserve both slots, travel physically and preserve t
   assert.equal(world.assign(free.id, source.id, { swap: true }).ok, false);
   assert.equal(world.assign(free.id, target.id, { swap: true }).ok, false);
   advance(world, .5);
-  assert.deepEqual([construction.remaining, target.job.remaining], left);
-  assert.deepEqual([first.energy, second.energy], balances);
-  assert.equal(world.cancelBuilding(0), true); assert.equal(first.energy, balances[0] + 120);
-  assert.equal(world.cancelProduction(target.id), true); assert.equal(second.energy, balances[1] + 45);
+  assert.equal(source.buildJob, null); assert.equal(target.job, null);
+  assert.deepEqual([first.energy, second.energy], [balances[0]+120, balances[1]+45]);
+  assert.equal(world.cancelBuilding(0), false); assert.equal(world.cancelProduction(target.id), false);
   advance(world, 15);
   assert.equal(first.dock, target.id); assert.equal(second.dock, source.id);
   assert.equal(source.core, second.id); assert.equal(target.core, first.id);

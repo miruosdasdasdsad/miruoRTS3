@@ -26,8 +26,9 @@ test('left click moves selected units or attacks an enemy, and can switch friend
   assert.equal(fieldAction({selection:[unit],hit:factory}).kind,'select');
   assert.equal(fieldAction({selection:[unit],hit:unit,shift:true}).append,true);
 });
-test('selected factory sets its rally with a left ground click and selects objects on object clicks',()=>{
-  const result=fieldAction({selection:[factory]});assert.equal(result.kind,'rally');assert.equal(result.building,factory);
+test('selected factory ground clicks deselect and rally requires an explicit wheel command',()=>{
+  assert.equal(fieldAction({selection:[factory]}).kind,'deselect');
+  assert.equal(fieldAction({selection:[factory],mode:{kind:'rally'}}).kind,'rally');
   assert.equal(fieldAction({selection:[factory],hit:unit}).kind,'select');
   assert.equal(fieldAction({selection:[factory],hit:enemy}).kind,'select');
 });

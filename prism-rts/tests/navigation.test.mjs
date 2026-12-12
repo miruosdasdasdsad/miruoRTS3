@@ -182,10 +182,10 @@ test('attack move resumes its destination after a skirmish and production spawns
   assert.equal(w.all(0, 'unit').length, 2); w.all(0, 'unit').forEach(e => assert.ok(w.walkable(e.x, e.y, e.r)));
 });
 
-test('successive production orders reserve separate destinations around a shared rally point', () => {
-  const w = world(), b = w.addBuilding('barracks', 0, 650, 1000), c = w.cores(0)[1]; c.energy = 1000; b.rally = { x: 900, y: 1000 };
+test('continuous production reserves separate destinations around a shared rally point', () => {
+  const w = world(), b = w.addBuilding('barracks', 0, 650, 1000), c = w.cores(0)[1]; c.energy = UNITS.infantry.cost * 8; b.rally = { x: 900, y: 1000 };
   w.assign(c.id, b.id); advance(w, 8);
-  for (let i = 0; i < 8; i++) w.enqueue(b.id, 'infantry');
+  w.enqueue(b.id, 'infantry');
   advance(w, 45); const units = w.all(0, 'unit'); assert.equal(units.length, 8);
   units.forEach((u, i) => {
     assert.equal(u.path.length, 0); assert.ok(distance(u, b.rally) < 150); assert.ok(w.walkable(u.x, u.y, u.r));

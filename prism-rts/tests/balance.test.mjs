@@ -77,7 +77,7 @@ test('custom construction and production use configured local costs, durations a
   world.enqueue(producer.id, 'infantry'); advance(world, .1);
   assert.equal(core.energy, 475); assert.equal(producer.job.total, .4); assert.equal(producer.job.paidCost, 25);
   advance(world, .4); assert.equal(world.all(0, 'unit')[0].hp, 170);
-  assert.equal(world.stats[0].spent, 52);
+  assert.equal(world.stats[0].spent, 77); assert.equal(producer.job.paidCost, 25); assert.equal(core.energy, 450);
 });
 
 test('cancellation uses captured payments despite other profiles and always refunds the original core', () => {

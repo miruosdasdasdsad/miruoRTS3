@@ -105,9 +105,9 @@ test('technology buildings show timed research and retain their completed badge 
   for (const [type, d] of Object.entries(BUILDINGS).filter(([, d]) => d.technology)) {
     const building = { id: 1, kind: 'building', type, x: 900, y: 800, r: d.r, team: 0, hp: d.hp, maxHp: d.hp, core: 2, powered: true, researchJob: { remaining: 5, total: 10 } };
     const view = drawingView(); view.drawBuilding(building);
-    assert.ok(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '研究 · 5s'));
+    assert.ok(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '⌘'));
     building.core = null; view.ctx.commands.length = 0; view.drawBuilding(building);
-    assert.ok(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '研究 · 暂停'));
+    assert.ok(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '⌘'));
     building.researchJob = null;
     const unresearched = drawingView(), researched = drawingView({ technologyActive: () => true });
     unresearched.drawBuilding(building); researched.drawBuilding(building);
@@ -190,7 +190,7 @@ test('relay renders neutral, allied, enemy and contested control with a correctl
   const view = drawingView(); view.camera.x = relay.x; view.camera.y = relay.y;
   view.drawCapture(relay);
   assert.ok(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '争夺中 · 计时暂停 01:00'));
-  assert.ok(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '我方 2  ·  敌方 1'));
+  assert.equal(view.ctx.commands.some(([method, text]) => method === 'fillText' && text === '我方 2  ·  敌方 1'), false);
 });
 
 test('core light and attached building energy remain valid at every zoom and under reduced motion', () => {
@@ -208,4 +208,13 @@ test('core light and attached building energy remain valid at every zoom and und
     building.core = null; view.ctx.commands.length = 0; view.drawBuilding(building);
     assert.ok(!view.ctx.commands.some(([method]) => method === 'createRadialGradient'), 'unpowered-by-core structures do not imply an occupied slot');
   }
+});
+
+test('selected objects paint exact health and owned core balance directly on the battlefield',()=>{
+  const core={id:2,kind:'core',type:'core',team:0,serial:1,energy:1234,dock:1};
+  const d=BUILDINGS.hq,building={id:1,kind:'building',type:'hq',team:0,x:900,y:800,r:d.r,hp:d.hp-17,maxHp:d.hp,core:2,powered:true};
+  const view=drawingView({byId:id=>id===2?core:building});view.selected.add(1);view.drawBuilding(building);
+  const labels=view.ctx.commands.filter(([method])=>method==='fillText').map(([,text])=>text);
+  assert.ok(labels.includes(`${building.hp}/${building.maxHp}`));assert.ok(labels.includes('◇1234'));
+  assert.equal(labels.some(t=>/伤害|射程|速度|视野/.test(t)),false);
 });

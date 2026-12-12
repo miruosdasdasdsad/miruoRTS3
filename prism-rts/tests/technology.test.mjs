@@ -139,60 +139,20 @@ test('research rejects unfinished buildings, absent or traveling cores, insuffic
   assert.equal(world.research(-1).ok, false);
 });
 
-test('core removal, replacement, power shortage and manual pause retain research progress without another payment', () => {
-  const { world, building, core, power } = researchSite();
-  world.addBuilding('factory', 0, 950, 1050);
-  assert.equal(world.research(building.id).ok, true);
-  advance(world, 2);
-  const remaining = building.researchJob.remaining;
-  world.undock(core.id);
-  advance(world, 3);
-  assert.equal(building.researchJob.remaining, remaining);
-  const replacement = world.cores(0)[2];
-  replacement.energy = 0;
-  assert.equal(world.assign(replacement.id, building.id).ok, true);
-  advance(world, 0.1);
-  assert.equal(building.researchJob.remaining, remaining);
-  advance(world, 10);
-  assert.equal(replacement.dock, building.id);
-  assert.ok(building.researchJob.remaining < remaining);
-  assert.equal(replacement.energy, 0);
-  assert.equal(core.energy, 820);
-  power.hp = 0;
-  const outageRemaining = building.researchJob.remaining;
-  advance(world, 2);
-  assert.equal(building.researchJob.remaining, outageRemaining);
-  power.hp = power.maxHp;
-  assert.equal(world.toggleResearchPause(building.id), true);
-  advance(world, 2);
-  assert.equal(building.researchJob.remaining, outageRemaining);
-  assert.equal(world.toggleResearchPause(building.id), true);
-  advance(world, outageRemaining + 0.1);
-  assert.equal(world.technologyActive(0, 'academy'), true);
-  assert.equal(world.stats[0].spent, 180);
-  assert.equal(core.energy, 820);
-  assert.equal(replacement.energy, 0);
+test('unplugging research refunds its payer while a replacement must start the whole research again',()=>{
+  const {world,building,core,power}=researchSite();world.addBuilding('factory',0,950,1050);world.research(building.id);advance(world,2);
+  world.undock(core.id);assert.equal(building.researchJob,null);assert.equal(core.energy,1000);assert.equal(world.stats[0].spent,0);
+  const replacement=world.cores(0)[2];replacement.energy=180;world.assign(replacement.id,building.id);advance(world,10);
+  assert.equal(building.researchJob,null);assert.equal(world.research(building.id).ok,true);assert.equal(building.researchJob.remaining,18);assert.equal(replacement.energy,0);
+  advance(world,2);power.hp=0;const remaining=building.researchJob.remaining;advance(world,2);assert.equal(building.researchJob.remaining,remaining);
+  power.hp=power.maxHp;advance(world,remaining+.1);assert.equal(world.technologyActive(0,'academy'),true);assert.equal(world.stats[0].spent,180);assert.equal(core.energy,1000);
 });
 
-test('cancelled research refunds its original paying core after a replacement is docked', () => {
-  const { world, building, core } = researchSite('arsenal');
-  world.research(building.id);
-  advance(world, 2);
-  assert.equal(world.toggleResearchPause(building.id), true);
-  world.undock(core.id);
-  const replacement = world.cores(0)[2];
-  replacement.energy = 7;
-  world.assign(replacement.id, building.id);
-  advance(world, 10);
-  assert.equal(replacement.dock, building.id);
-  assert.equal(world.cancelResearch(building.id), true);
-  assert.equal(core.energy, 1000);
-  assert.equal(replacement.energy, 7);
-  assert.equal(world.stats[0].spent, 0);
-  assert.equal(world.technologyActive(0, 'arsenal'), false);
-  assert.equal(world.researchInProgress(0, 'arsenal'), null);
-  assert.equal(world.cancelResearch(building.id), false);
-  assert.equal(core.energy, 1000);
+test('research refunds only once on unplug and cancellation after replacement cannot refund another core',()=>{
+  const {world,building,core}=researchSite('arsenal');world.research(building.id);advance(world,2);world.undock(core.id);
+  assert.equal(core.energy,1000);const replacement=world.cores(0)[2];replacement.energy=7;world.assign(replacement.id,building.id);advance(world,10);
+  assert.equal(world.cancelResearch(building.id),false);assert.equal(replacement.energy,7);assert.equal(core.energy,1000);
+  assert.equal(world.researchInProgress(0,'arsenal'),null);assert.equal(world.technologyActive(0,'arsenal'),false);assert.equal(world.stats[0].spent,0);
 });
 
 test('destroying a technology building abandons unfinished research but preserves completed upgrades and unlocked units', () => {

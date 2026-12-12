@@ -14,7 +14,7 @@ test('AI builds and researches every technology, trains specialists, and returns
   assert.ok(world.cores(1).every(core => Number.isInteger(core.energy) && core.energy >= 0));
 });
 
-test('AI recalls a research core to rebuild destroyed power and resumes the prepaid research', () => {
+test('AI recalls a research core with a refund, rebuilds power and researches from scratch', () => {
   const world = new World({ difficulty: 'normal', invincible: true, objectives: false });
   let lab;
   for (let i = 0; i < 1500; i++) {
@@ -28,7 +28,8 @@ test('AI recalls a research core to rebuild destroyed power and resumes the prep
   world.damage(power, power.hp, world.base(0));
   assert.equal(world.grid(1).ok, false);
   advance(world, 1.2);
-  assert.equal(lab.researchJob, research, 'power recovery preserves the paid research');
+  assert.equal(lab.researchJob, null, 'recalling its core cancels research');
+  assert.equal(research.paidCost, 0, 'its paid energy has been refunded');
   advance(world, 240);
   assert.equal(world.grid(1).ok, true);
   assert.equal(world.technologyActive(1, 'academy'), true, 'interrupted research eventually finishes');

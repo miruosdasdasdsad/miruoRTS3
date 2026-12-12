@@ -92,7 +92,7 @@ try {
   await pause(true); await wait(220);
   snapshot = await state();
   assert.ok(snapshot.fog.teams[0].rememberedBuildings.some(entity => entity.id === enemy.id));
-  assert.equal(await evaluate("document.querySelector('#selection').textContent.includes('敌方')"), false);
+  assert.equal(await evaluate("!!document.querySelector('#selection')"), false);
   const greyPixel = await miniPixel(2700, 1200), blackPixel = await miniPixel(3300, 400);
   assert.ok(greyPixel[0] + greyPixel[1] + greyPixel[2] > blackPixel[0] + blackPixel[1] + blackPixel[2]);
   await screenshot('fog-memory-desktop.png');
