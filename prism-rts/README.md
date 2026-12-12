@@ -66,7 +66,7 @@ const secondPlayer = readPlayerState(world, 1)
 
 ## Android 平板
 
-[APK 打包与安装指南](android/README.md) 提供 GitHub Actions 下载、`npm run apk` 导出和 `npm run apk:install` 连接设备安装三种用法。桌面图标名称为「碎片战争」，应用直接读取随包附带的 `dist/`，无需启动本地服务器。系统 WebView 和浏览器的存储相互独立，原有地图、数值配置和报告可以用 JSON 转移。
+[APK 打包与安装指南](android/README.md) 提供平板离线打包、GitHub Actions 下载、`npm run apk` 导出和 `npm run apk:install` 连接设备安装。平板打包器默认生成可独立安装的「碎片战争·本地」，也可以沿用原开发签名更新「碎片战争」，应用直接读取随包附带的 `dist/`，无需启动本地服务器。系统 WebView 和浏览器的存储相互独立，原有地图、数值配置和报告可以用 JSON 转移。
 
 ## 数值实验室与对局图表
 

@@ -25,3 +25,4 @@ prism-rts/android/out/
 *.keystore
 *.p12
 *.jks
+prism-rts/android/tablet/out/

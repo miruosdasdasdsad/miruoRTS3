@@ -5,9 +5,10 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
-const { values: { install, preview } } = parseArgs({ options: {
-  install: { type: 'boolean' }, preview: { type: 'boolean' }
+const { values: { install, preview, tablet } } = parseArgs({ options: {
+  install: { type: 'boolean' }, preview: { type: 'boolean' }, tablet: { type: 'boolean' }
 } })
+if (tablet && preview) throw new Error('请单独构建平板打包器。')
 const env = process.env
 const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT
 if (!sdk) throw new Error('请将 ANDROID_HOME 指向 Android SDK。')
@@ -20,11 +21,13 @@ const adb = join(sdk, 'platform-tools', 'adb' + exe)
 if (![aapt, align, platform].every(existsSync)) throw new Error('请安装 SDK Platform 35 和 Build Tools 35.0.0。')
 
 const root = import.meta.dirname
-const out = join(root, 'out')
-const apk = join(out, preview ? 'PrismRTS-preview.apk' : 'PrismRTS.apk')
+const project = tablet ? join(root, 'tablet') : root
+const out = join(project, 'out')
+const apk = join(out, tablet ? 'PrismBuilder.apk' : preview ? 'PrismRTS-preview.apk' : 'PrismRTS.apk')
 const version = JSON.parse(readFileSync(join(root, '..', 'package.json'))).version
 const code = String(Math.floor((Date.now() - Date.UTC(2025, 0)) / 1000))
-const app = 'com.miruo.prismrts'
+const game = 'com.miruo.prismrts'
+const app = tablet ? 'com.miruo.prismbuilder' : game
 const id = preview ? app + '.preview' : app
 const run = (cmd, ...args) => execFileSync(cmd, args, { stdio: 'inherit' })
 const signer = (...args) => run('java', '-jar', join(tools, 'lib', 'apksigner.jar'), ...args)
@@ -53,28 +56,68 @@ function keyForBuild(work) {
   return key
 }
 
-function build(work) {
+function compile(source, work, packageId, number, assets, label) {
   const path = name => join(work, name)
   const classes = path('classes'), generated = path('generated')
-  mkdirSync(classes)
+  mkdirSync(classes, {recursive: true})
   mkdirSync(generated)
-  const raw = path('raw.apk'), aligned = path('aligned.apk'), signed = path('signed.apk')
-  let manifest = join(root, 'AndroidManifest.xml')
-  if (preview) {
-    const xml = readFileSync(manifest, 'utf8').replace('android:label="碎片战争"', 'android:label="碎片战争·预览"')
+  const raw = path('raw.apk')
+  let manifest = join(source, 'AndroidManifest.xml')
+  if (label) {
+    const xml = readFileSync(manifest, 'utf8').replace('android:label="碎片战争"', 'android:label="' + label + '"')
     manifest = path('AndroidManifest.xml')
     writeFileSync(manifest, xml)
   }
-  run(aapt, 'compile', '--dir', join(root, 'res'), '-o', path('res.zip'))
+  run(aapt, 'compile', '--dir', join(source, 'res'), '-o', path('res.zip'))
   run(aapt, 'link', '-I', platform, '--manifest', manifest, '--java', generated,
-    '--version-code', code, '--version-name', version + '.' + code,
-    '--rename-manifest-package', id, '-A', join(root, '..', 'dist'),
+    '--version-code', number, '--version-name', version + '.' + number,
+    '--rename-manifest-package', packageId, ...(assets ? ['-A', assets] : []),
     '-o', raw, path('res.zip'))
   run('javac', '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-Xlint:-options',
-    '-bootclasspath', join(tools, 'core-lambda-stubs.jar') + delimiter + platform, '-d', classes, ...files(join(root, 'src'), '.java'), ...files(generated, '.java'))
+    '-bootclasspath', join(tools, 'core-lambda-stubs.jar') + delimiter + platform, '-d', classes, ...files(join(source, 'src'), '.java'), ...files(generated, '.java'))
   run('java', '-cp', join(tools, 'lib', 'd8.jar'), 'com.android.tools.r8.D8',
     '--release', '--min-api', '26', '--lib', platform, '--output', work, ...files(classes, '.class'))
   run('jar', '--update', '--no-manifest', '--file', raw, '-C', work, 'classes.dex')
+  return raw
+}
+
+function tabletAssets(work) {
+  // Both native templates are unsigned and contain no game data or signing material.
+  const assets = join(work, 'assets')
+  mkdirSync(assets)
+  for (const local of [true, false]) {
+    const name = local ? 'local' : 'standard'
+    const template = compile(root, join(work, name), local ? game + '.local' : game,
+      '123456789', null, local ? '碎片战争·本地' : null)
+    renameSync(template, join(assets, name + '.zip'))
+  }
+  run('jar', '--create', '--no-manifest', '--file', join(assets, 'game.zip'),
+    '-C', join(root, '..', 'dist'), '.')
+  return assets
+}
+
+function verifyTablet(work, assets) {
+  const testKey = join(work, 'test.p12'), testApk = join(work, 'test.apk')
+  run('keytool', '-genkeypair', '-keystore', testKey, '-storetype', 'PKCS12', '-storepass', 'android',
+    '-alias', 'prism', '-keyalg', 'RSA', '-keysize', '2048', '-dname', 'CN=Temporary test')
+  const test = join(work, 'test')
+  mkdirSync(test)
+  run('javac', '-encoding', 'UTF-8', '-d', test, '-cp', join(work, 'classes'),
+    join(project, 'test', 'TabletBuildTest.java'))
+  run('java', '-cp', test + delimiter + join(work, 'classes'), 'com.miruo.prismbuilder.TabletBuildTest',
+    testKey, join(assets, 'local.zip'), join(assets, 'game.zip'), testApk)
+  run(align, '-c', '4', testApk)
+  signer('verify', '--verbose', testApk)
+  const info = execFileSync(aapt, ['dump', 'badging', testApk], { encoding: 'utf8' })
+  if (!info.includes("name='" + game + ".local' versionCode='234567890'") ||
+      info.includes('uses-permission:')) throw new Error('平板生成的 APK 校验失败。')
+}
+
+function build(work) {
+  const assets = tablet ? tabletAssets(work) : join(root, '..', 'dist')
+  const raw = compile(project, work, id, code, assets, preview ? '碎片战争·预览' : null)
+  if (tablet) verifyTablet(work, assets)
+  const aligned = join(work, 'aligned.apk'), signed = join(work, 'signed.apk')
   run(align, '-f', '4', raw, aligned)
   const key = keyForBuild(work)
   signer('sign', '--ks', key, '--ks-key-alias', 'prism', '--ks-pass', 'env:PRISM_STORE_PASSWORD',
@@ -82,9 +125,10 @@ function build(work) {
   signer('verify', '--verbose', '--print-certs', signed)
   run(align, '-c', '4', signed)
   const info = execFileSync(aapt, ['dump', 'badging', signed], {encoding: 'utf8'})
+  const permissions = [...info.matchAll(/^uses-permission: name='([^']+)'/gm)].map(match => match[1])
   if (!info.includes("package: name='" + id + "'") ||
       !info.includes("launchable-activity: name='" + app + ".MainActivity'") ||
-      info.includes('uses-permission:')) throw new Error('请检查包名、启动入口或应用权限。')
+      permissions.join() !== (tablet ? 'android.permission.REQUEST_INSTALL_PACKAGES' : '')) throw new Error('请检查包名、启动入口或应用权限。')
   renameSync(signed, apk)
   console.log('APK', apk, '\nSHA-256', createHash('sha256').update(readFileSync(apk)).digest('hex'))
 }

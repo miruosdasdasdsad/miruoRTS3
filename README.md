@@ -15,7 +15,9 @@ npm start
 
 ## Android 平板
 
-[打包与安装《碎片战争》](prism-rts/android/README.md) · 在 `prism-rts/` 运行 `npm run apk` 导出离线 APK，连接并授权平板后可运行 `npm run apk:install` 打包、覆盖安装并启动游戏。网页版本的运行方式保持不变。
+安装「碎片战争打包器」后，可以在平板上直接把内置游戏或源码 ZIP 打成 APK 并安装，支持全程断网。[查看打包与安装指南](prism-rts/android/README.md)。
+
+在 `prism-rts/` 运行 `npm run apk` 导出离线 APK，连接并授权平板后可运行 `npm run apk:install` 打包、覆盖安装并启动游戏。网页版本的运行方式保持不变。
 
 ## 验证
 
