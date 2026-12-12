@@ -41,8 +41,11 @@ jobs:
         run: npm run check && npm test
       - name: 准备 Android SDK
         run: |
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -1)
+          test -x "$manager"
+          dirname "$manager" >> "$GITHUB_PATH"
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
-            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+            "$manager" 'platforms;android-35' 'build-tools;35.0.0'
           fi
       - name: 打包、签名并验证
         env:
